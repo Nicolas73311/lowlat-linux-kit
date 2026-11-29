@@ -1,0 +1,13 @@
+[Unit]
+Description=Keep the lowlat audio bus connected to the physical output
+After=pipewire-pulse.service wireplumber.service
+
+[Service]
+Type=simple
+Environment=XDG_RUNTIME_DIR=%t
+ExecStart=/usr/bin/python3 %h/.local/share/lowlat/audio/lowlat-keep-routes.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,118 @@
+diff --git a/crates/capture/src/convert.rs b/crates/capture/src/convert.rs
+index da1701d..14e1ddc 100644
+--- a/crates/capture/src/convert.rs
++++ b/crates/capture/src/convert.rs
+@@ -2092,7 +2092,9 @@ impl Converter {
+         // contents legible.
+         let acquire = vk::ImageMemoryBarrier::default()
+             .dst_access_mask(vk::AccessFlags::SHADER_READ)
+-            .old_layout(vk::ImageLayout::UNDEFINED)
++            // GENERAL, not UNDEFINED: the external image's DCC metadata must
++            // not be reset when it is acquired from the display.
++            .old_layout(vk::ImageLayout::GENERAL)
+             .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+             .src_queue_family_index(if source.foreign {
+                 vk::QUEUE_FAMILY_FOREIGN_EXT
+diff --git a/crates/capture/src/vulkan.rs b/crates/capture/src/vulkan.rs
+index cee8a7d..cd64f1a 100644
+--- a/crates/capture/src/vulkan.rs
++++ b/crates/capture/src/vulkan.rs
+@@ -932,7 +932,9 @@ impl Device {
+         let acquire = vk::ImageMemoryBarrier::default()
+             .src_access_mask(vk::AccessFlags::empty())
+             .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
+-            .old_layout(vk::ImageLayout::UNDEFINED)
++            // GENERAL, not UNDEFINED: UNDEFINED lets the driver discard the
++            // contents, which for a DCC-compressed scanout reads back black.
++            .old_layout(vk::ImageLayout::GENERAL)
+             .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+             .src_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
+             .dst_queue_family_index(self.queue_family)
+diff --git a/crates/daemon/src/app.rs b/crates/daemon/src/app.rs
+index 4e30d95..21aa8c8 100644
+--- a/crates/daemon/src/app.rs
++++ b/crates/daemon/src/app.rs
+@@ -476,6 +476,11 @@ pub(crate) fn state(
+     // **Seated is not connected.** A guest has a number from the answer
+     // onward, before its media path exists, and a tray telling somebody that
+     // a guest arrived should mean the guest is there.
++    //
++    // **Latency belongs to this body and not to `Shown`.** The tray compares
++    // `Shown` and rebuilds its dbusmenu whenever it differs, and these figures
++    // move on every pass -- putting them there would rebuild the menu about
++    // twenty times a second for numbers the menu never shows.
+     let guests: Vec<serde_json::Value> = seam
+         .guests()
+         .iter()
+@@ -488,6 +493,14 @@ pub(crate) fn state(
+                 "mouse": guest.permissions.pointer,
+                 "name": peers.get(&guest.attempt).map_or("", |peer| peer.name.as_str()),
+                 "connected": established.contains(&guest.attempt),
++                "latency": {
++                    "encode": round2(guest.metrics.video.encode_ms),
++                    "decode": round2(guest.metrics.video.decode_ms),
++                    "network": round2(guest.metrics.network_ms),
++                    "bitrate": round2(guest.metrics.video.bitrate_mbps),
++                    "packets": guest.metrics.video.packets_sent,
++                    "cg": guest.metrics.cg_events,
++                },
+             })
+         })
+         .collect();
+@@ -667,6 +680,14 @@ fn number(value: f32) -> f32 {
+     if value.is_finite() { value } else { 0.0 }
+ }
+ 
++/// A figure rounded to the two decimals a panel prints.
++///
++/// **Through `number` first**, so a value that is not finite becomes a zero
++/// here rather than a NaN that `round` would carry on and serialise as a null.
++fn round2(value: f32) -> f32 {
++    (number(value) * 100.0).round() / 100.0
++}
++
+ /// A stream that never ran, which is every field zero including the round trip.
+ ///
+ /// **Not `block` with a zeroed channel.** A stream this host never opened has
+diff --git a/crates/daemon/src/main.rs b/crates/daemon/src/main.rs
+index f78641a..95e4624 100644
+--- a/crates/daemon/src/main.rs
++++ b/crates/daemon/src/main.rs
+@@ -720,6 +720,22 @@ fn act(
+                     match outcome {
+                         Ok(()) => {
+                             lowlat_common::log_info!("tray: {click:?} completed");
++                            // Desktop audio follows hosting whichever control
++                            // stopped or started it: the tray's Quit and
++                            // StopHost must put the applications back on the
++                            // physical sink, and StartHost must route them
++                            // again when there is no launcher involved.
++                            let wanted = if click == sni::Click::StartHost {
++                                "start"
++                            } else {
++                                "stop"
++                            };
++                            if let Err(error) = std::process::Command::new("/usr/bin/systemctl")
++                                .args(["--user", wanted, "lowlat-audio-session.service"])
++                                .status()
++                            {
++                                lowlat_common::log_warn!("tray: audio routing {wanted}: {error}");
++                            }
+                             if click == sni::Click::Quit {
+                                 std::process::exit(0);
+                             }
+@@ -2108,6 +2124,14 @@ fn prompt_approval(
+     mut sender: std::os::unix::net::UnixStream,
+     shown: std::sync::Arc<std::sync::Mutex<sni::Shown>>,
+ ) {
++    // **A panel may answer instead of a dialog.** When the desktop already
++    // shows the request and takes the decision, opening zenity would ask the
++    // same question twice; the pending request and its thirty-second expiry
++    // stay with the service either way, so silence still fails closed.
++    if std::env::var("LOWLAT_APPROVAL").is_ok_and(|value| value == "panel") {
++        lowlat_common::log_info!("tray: approval handed to the panel");
++        return;
++    }
+     let _ = std::thread::Builder::new().name("lowlat-approval".to_string()).spawn(move || {
+         let text = format!("{} wants to connect to your desktop.\n\nAllow them to see your screen, hear audio, and use their permitted input devices for this connection?\n\nThis request expires after 30 seconds.", request.label);
+         let mut dialog = match std::process::Command::new("/usr/bin/zenity")

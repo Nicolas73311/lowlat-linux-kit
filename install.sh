@@ -1,0 +1,334 @@
+#!/usr/bin/env bash
+# Instalador do lowlat-desktop com patches para Linux desktop + painel GTK +
+# roteamento de áudio. Uso: ./install.sh [--check] [--core-only] [--uninstall] [-y]
+set -euo pipefail
+
+KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="https://github.com/chopin014/lowlat-desktop.git"
+PIN="d2f0f43ff67df1b3a8a49f5c0118868403f27ef5"
+DATA="$HOME/.local/share/lowlat"
+SRC="$DATA/src/lowlat-desktop"
+BIN="$HOME/.local/bin"
+CFG="$HOME/.config/lowlat"
+UNITS="$HOME/.config/systemd/user"
+DESKTOP="$HOME/.local/share/applications"
+
+MODE=full
+CHECK=0
+UNINSTALL=0
+missing=()
+
+menu() {
+    cat <<'EOF'
+
+===== lowlat para Linux desktop =====
+
+  1) Verificar dependências (instalação completa)
+  2) Verificar dependências (somente lowlat)
+  3) Instalar tudo: lowlat + painel + áudio
+  4) Instalar somente o lowlat (sem painel e sem áudio)
+  5) Desinstalar os arquivos deste kit
+  0) Sair
+
+EOF
+    printf 'Escolha uma opção: '
+}
+
+# Sempre pergunta, independentemente de argumentos.
+menu
+read -r choice
+
+case "$choice" in
+    1) CHECK=1; MODE=full ;;
+    2) CHECK=1; MODE=core ;;
+    3) MODE=full ;;
+    4) MODE=core ;;
+    5) UNINSTALL=1 ;;
+    0|q|Q|sair|Sair|SAIR) echo "Cancelado."; exit 0 ;;
+    -h|--help|h|help) menu; exit 0 ;;
+    *) printf 'erro: opção inválida: %s (use 1, 2, 3, 4, 5 ou 0)\n' "$choice" >&2; exit 2 ;;
+esac
+
+info() { printf '==> %s\n' "$*"; }
+warn() { printf 'aviso: %s\n' "$*" >&2; }
+die() { printf 'erro: %s\n' "$*" >&2; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+need() { have "$1" || missing+=("$1"); }
+
+os_hints() {
+    local id=""
+    [ -r /etc/os-release ] && id="$(. /etc/os-release; printf '%s' "${ID:-}")"
+    case "$id" in
+        arch|cachyos|manjaro|endeavouros)
+            echo "  Arch: sudo pacman -S git rust cargo gcc pkgconf python python-gobject gtk3 \\
+                         pipewire pipewire-pulse zenity polkit vulkan-icd-loader \\
+                         libva-mesa-driver libva-intel-driver"
+            ;;
+        debian|ubuntu|linuxmint|pop)
+            echo "  Debian/Ubuntu: sudo apt install git cargo rustc build-essential pkg-config \\
+                         python3 python3-gi gir1.2-gtk-3.0 pipewire pipewire-pulse \\
+                         zenity polkit mesa-vulkan-drivers libva2"
+            ;;
+        fedora|nobara)
+            echo "  Fedora: sudo dnf install git cargo rust gcc pkgconf python3 \\
+                         python3-gobject gtk3 pipewire pipewire-pulse-utils \\
+                         zenity polkit mesa-vulkan-drivers libva"
+            ;;
+        *)
+            echo "  Instale: git, Rust/cargo, compilador C, Python3, systemd, polkit, zenity"
+            echo "  e (modo completo) PyGObject/GTK3, PipeWire + pulse, pw-link."
+            ;;
+    esac
+}
+
+check_deps() {
+    missing=()
+    info "Verificando dependências (modo: $MODE)"
+    need git
+    need cargo
+    need rustc
+    need python3
+    need systemctl
+    need pkexec
+    need busctl
+    need zenity
+    if have cc || have gcc; then :; else missing+=("cc|gcc"); fi
+
+    if [ "$MODE" = full ]; then
+        need pactl
+        need pw-link
+        if ! python3 -c "import gi; gi.require_version('Gtk','3.0'); from gi.repository import Gtk" >/dev/null 2>&1; then
+            missing+=("python3-gi+Gtk3")
+        fi
+    fi
+
+    if have rustc; then
+        local ver
+        ver="$(rustc --version | awk '{print $2}')"
+        local major minor
+        major="${ver%%.*}"; minor="${ver#*.}"; minor="${minor%%.*}"
+        if [ "${major:-0}" -lt 1 ] || { [ "${major:-0}" -eq 1 ] && [ "${minor:-0}" -lt 88 ]; }; then
+            warn "rustc $ver é antigo: o código usa let-chains; use 1.88+ (rustup update stable)."
+        else
+            info "rustc $ver OK"
+        fi
+    fi
+
+    # Bibliotecas de runtime: aviso, não bloqueio (nomes variam por distro).
+    # Capturamos a saída antes do grep: com pipefail, um grep -q que fecha o
+    # pipe cedo faz o ldconfig terminar por SIGPIPE e o teste falso.
+    local libs
+    libs="$(ldconfig -p 2>/dev/null || true)"
+    for lib in libvulkan.so.1 libva.so.2; do
+        grep -qF "$lib" <<< "$libs" || warn "$lib não encontrado — encode/vulkan podem falhar."
+    done
+    local session_state
+    session_state="$(systemctl --user is-system-running 2>/dev/null || true)"
+    case "$session_state" in
+        offline|"") warn "systemd --user não está ativo; o painel e o áudio não funcionarão." ;;
+        *) info "systemd --user: $session_state" ;;
+    esac
+    if [ "$MODE" = full ]; then
+        local buses
+        buses="$(busctl --user list 2>/dev/null || true)"
+        grep -qi StatusNotifierHost <<< "$buses" || \
+            warn "nenhum host de bandeja encontrado: o tray do lowlat pode não aparecer na barra."
+    fi
+
+    if [ "${#missing[@]}" -gt 0 ]; then
+        echo >&2
+        echo "Faltando: ${missing[*]}" >&2
+        echo >&2
+        os_hints >&2
+        return 1
+    fi
+    info "Dependências OK."
+}
+
+write_env_args() {
+    local args="$1"
+    local script='import re,sys;p="/etc/lowlat/lowlatd.env";s=open(p).read();a=sys.argv[1];'
+    script+='assert re.fullmatch(r"[A-Za-z0-9_./*:+=-]+( [A-Za-z0-9_./*:+=-]+)*",a),"invalid args";'
+    script+='s=re.sub(r"(?m)^LOWLATD_ARGS=.*$","LOWLATD_ARGS="+a,s,count=1);'
+    script+='open(p,"w").write(s)'
+    pkexec python3 -c "$script" "$args"
+}
+
+detect_gpu_args() {
+    local vga
+    vga="$(lspci 2>/dev/null | grep -iE 'VGA|3D controller' | head -1 || true)"
+    case "$vga" in
+        *NVIDIA*) printf '%s' "--encoder nvenc" ;;
+        *AMD*|*Radeon*|*ATI*) printf '%s' "--encoder vaapi --convert vulkan" ;;
+        *) printf '%s' "" ;;
+    esac
+}
+
+prepare_source() {
+    info "Preparando o fonte em $SRC"
+    mkdir -p "$DATA/src"
+    if [ ! -d "$SRC/.git" ]; then
+        env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u all_proxy \
+            git clone --branch desktop "$REPO" "$SRC"
+    fi
+    git -C "$SRC" fetch --all --quiet 2>/dev/null || true
+    git -C "$SRC" checkout --quiet "$PIN"
+    if git -C "$SRC" apply --check "$KIT/patches/lowlat-desktop-linux.patch" >/dev/null 2>&1; then
+        git -C "$SRC" apply "$KIT/patches/lowlat-desktop-linux.patch"
+        info "Patches aplicados (DCC, latências, áudio, aprovação)."
+    elif grep -q 'ImageLayout::GENERAL' "$SRC/crates/capture/src/vulkan.rs" &&
+         grep -q 'round2(guest.metrics.video.encode_ms)' "$SRC/crates/daemon/src/app.rs"; then
+        info "Patches já aplicados."
+    else
+        die "o fonte tem alterações locais; não sei se os patches já estão aplicados."
+    fi
+
+    if [ "$MODE" = core ]; then
+        # Sem o sistema de áudio, o hook do tray não deve chamar uma unit inexistente.
+        python3 - "$SRC/crates/daemon/src/main.rs" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+start = s.find("                            // Desktop audio follows hosting whichever control")
+if start < 0:
+    raise SystemExit(0)
+end = s.find("                            }\n", start)
+if end < 0:
+    raise SystemExit("Não encontrei o fim do bloco de áudio")
+open(p, "w").write(s[:start] + s[end + len("                            }\n"):])
+print("Hook de áudio removido (modo core-only).")
+PY
+    fi
+}
+
+build_and_install_core() {
+    prepare_source
+    info "Compilando (release)..."
+    env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u all_proxy \
+        cargo build --manifest-path "$SRC/Cargo.toml" --release -p lowlatd
+    info "Instalando binário e unidades do sistema (pkexec)..."
+    # Caminho absoluto: pkexec não mantém o cwd do chamador.
+    pkexec sh "$SRC/packaging/install.sh"
+
+    local args="--require-tray --no-host-mute --max-guests 1 --quality latency --full-fps $(detect_gpu_args)"
+    if [ "$MODE" = full ]; then
+        args="$args --audio-device LowlatSink.monitor"
+    fi
+    # A linha LOWLATD_ARGS é a única tocada: o token de login fica intacto.
+    if [ -f /etc/lowlat/lowlatd.env ]; then
+        write_env_args "$args"
+    else
+        local tmp
+        tmp="$(mktemp)"
+        printf 'KESSEL_SESSION=\nLOWLATD_ARGS=%s\nPULSE_SERVER=unix:/run/user/%s/pulse/native\n' \
+            "$args" "$(id -u)" > "$tmp"
+        pkexec install -D -m 640 "$tmp" /etc/lowlat/lowlatd.env
+        rm -f "$tmp"
+    fi
+    info "Host instalado: lowlat-launch para iniciar; faça o login com: sudo lowlat-login --install"
+}
+
+install_audio() {
+    info "Instalando roteamento de áudio..."
+    mkdir -p "$DATA/audio" "$CFG" "$UNITS"
+    cp "$KIT"/audio/*.py "$KIT"/audio/lowlat-audio.sh "$KIT"/audio/lowlat-launch "$DATA/audio/"
+    chmod 755 "$DATA/audio/lowlat-audio.sh" "$DATA/audio/lowlat-launch"
+    install -m 755 "$DATA/audio/lowlat-audio.sh" "$BIN/lowlat-audio"
+    install -m 755 "$DATA/audio/lowlat-launch" "$BIN/lowlat-launch"
+
+    local physical=""
+    if have pactl; then
+        physical="$(python3 - <<'PY'
+import json, subprocess
+try:
+    default = subprocess.check_output(["pactl", "get-default-sink"], text=True).strip()
+    sinks = json.loads(subprocess.check_output(["pactl", "-f", "json", "list", "sinks"], text=True))
+    if default and not default.startswith(("LowlatSink", "sink-lowlat-")):
+        print(default)
+    else:
+        for s in sinks:
+            name = s["name"]
+            if not name.startswith(("LowlatSink", "sink-lowlat-")):
+                print(name); break
+except Exception:
+    pass
+PY
+)"
+    fi
+    if [ -z "$physical" ]; then
+        warn "não consegui detectar o sink físico; edite ~/.config/lowlat/audio.env."
+        physical="alsa_output.pci-0000_00_00.0.analog-stereo"
+    fi
+    if [ ! -f "$CFG/audio.env" ]; then
+        printf 'LOWLAT_SINK=LowlatSink\nLOWLAT_HARDWARE=%s\nLOWLAT_LOCAL_APPS=discord\n' "$physical" > "$CFG/audio.env"
+        chmod 600 "$CFG/audio.env"
+        info "Sink físico detectado: $physical"
+    fi
+    install -m 644 "$KIT/units/lowlat-audio-session.service" "$UNITS/"
+    install -m 644 "$KIT/units/lowlat-audio-routing.service" "$UNITS/"
+    systemctl --user daemon-reload
+    info "Áudio instalado (as units iniciam com a hospedagem, não no boot)."
+}
+
+install_panel() {
+    info "Instalando painel GTK..."
+    mkdir -p "$DATA/panel" "$UNITS" "$DESKTOP"
+    cp "$KIT"/panel/*.py "$DATA/panel/"
+    cat > "$BIN/lowlat-panel" <<EOF
+#!/bin/sh
+exec python3 "\$HOME/.local/share/lowlat/panel/desktop_app.py" "\$@"
+EOF
+    chmod 755 "$BIN/lowlat-panel"
+    cat > "$DESKTOP/lowlat-panel.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=lowlat — controle
+Comment=Status, convidados, permissões e aprovação do host lowlat
+Exec=$BIN/lowlat-panel
+Icon=utilities-system-monitor
+Categories=System;Utility;
+Terminal=false
+EOF
+    install -m 644 "$KIT/units/lowlat-panel.service" "$UNITS/"
+    mkdir -p "$UNITS/lowlat-tray.service.d"
+    install -m 644 "$KIT/units/lowlat-tray-approval.conf" "$UNITS/lowlat-tray.service.d/override.conf"
+    systemctl --user daemon-reload
+    systemctl --user enable --now lowlat-panel.service
+    systemctl --user enable lowlat-session.service || true
+    systemctl --user restart lowlat-tray.service 2>/dev/null || true
+    info "Painel disponível: lowlat-panel (também no launcher)."
+}
+
+uninstall_kit() {
+    info "Removendo arquivos do kit..."
+    systemctl --user disable --now lowlat-panel.service >/dev/null 2>&1 || true
+    systemctl --user stop lowlat-audio-session.service lowlat-audio-routing.service >/dev/null 2>&1 || true
+    rm -f "$BIN/lowlat-panel" "$BIN/lowlat-audio" "$BIN/lowlat-launch"
+    rm -f "$DESKTOP/lowlat-panel.desktop"
+    rm -f "$UNITS/lowlat-audio-session.service" "$UNITS/lowlat-audio-routing.service" \
+          "$UNITS/lowlat-panel.service" "$UNITS/lowlat-tray.service.d/override.conf"
+    rmdir "$UNITS/lowlat-tray.service.d" 2>/dev/null || true
+    rm -rf "$DATA/audio" "$DATA/panel"
+    rm -f "$CFG/audio.env"
+    systemctl --user daemon-reload
+    info "Fonte e binário do lowlat NÃO foram removidos. Use: pkexec sh $SRC/packaging/install.sh --uninstall"
+    info "O arquivo /etc/lowlat/lowlatd.env foi preservado (tem o token de login)."
+}
+
+if [ "$UNINSTALL" -eq 1 ]; then
+    uninstall_kit
+    exit 0
+fi
+
+check_deps || die "dependências faltando"
+
+if [ "$CHECK" -eq 1 ]; then
+    exit 0
+fi
+
+build_and_install_core
+if [ "$MODE" = full ]; then
+    install_audio
+    install_panel
+fi
+info "Pronto."

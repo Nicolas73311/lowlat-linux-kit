@@ -1,0 +1,12 @@
+[Unit]
+Description=lowlat GTK control panel (background)
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/lowlat-panel --background
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

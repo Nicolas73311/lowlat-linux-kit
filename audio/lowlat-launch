@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Wrapper do lowlat-launch do fork: amarra o roteamento de áudio ao ciclo
+# de hospedagem. ~/.local/bin vem antes de /usr/bin no PATH.
+set -u
+AUDIO="$HOME/.local/bin/lowlat-audio"
+REAL=/usr/bin/lowlat-launch
+
+case "${1:-}" in
+    --check)
+        exec "$REAL" "$@"
+        ;;
+    --quit|--stop)
+        "$REAL" "$@"
+        rc=$?
+        # Mesmo que o daemon já estivesse parado, devolve os apps ao sink físico.
+        "$AUDIO" stop >/dev/null 2>&1 || true
+        exit "$rc"
+        ;;
+    *)
+        "$AUDIO" start >/dev/null 2>&1 || true
+        "$REAL" "$@"
+        rc=$?
+        # Um start que falhou não pode deixar o desktop com o default no sink nulo.
+        [ "$rc" -eq 0 ] || "$AUDIO" stop >/dev/null 2>&1 || true
+        exit "$rc"
+        ;;
+esac

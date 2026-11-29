@@ -1,0 +1,112 @@
+# lowlat para Linux desktop — kit de instalação
+
+Instala o host [lowlat](https://github.com/nomi-san/lowlat) na variante
+[chopin014/lowlat-desktop](https://github.com/chopin014/lowlat-desktop) (aprovação
+de conexão e permissões por convidado), com:
+
+- **patch DCC** nos dois caminhos de captura/conversão (evita frames pretos e
+  flicker em GPUs AMD);
+- **latências por convidado** no estado publicado no canal de controle;
+- **sincronização de áudio**: o tray liga/desliga o roteamento com Host/Quit;
+- **painel GTK independente** com status, bitrate/FPS/full-FPS ao vivo,
+  convidados, permissões, kick e aprovação;
+- **sistema de áudio** com bus virtual, apps desviados durante a hospedagem e
+  devolvidos ao sink físico ao sair (Discord fica no físico por padrão).
+
+O host continua aparecendo como um computador Parsec normal na sua conta —
+basta o cliente oficial (Windows/Android/Linux) para conectar.
+
+## Uso
+
+```sh
+./install.sh                      # abre o menu numerado
+```
+
+O menu:
+
+```
+  1) Verificar dependências (instalação completa)
+  2) Verificar dependências (somente lowlat)
+  3) Instalar tudo: lowlat + painel + áudio
+  4) Instalar somente o lowlat (sem painel e sem áudio)
+  5) Desinstalar os arquivos deste kit
+  0) Sair
+```
+
+O menu aparece sempre que você roda `./install.sh` — basta digitar o número e Enter.
+
+Depois de instalar:
+
+```sh
+sudo lowlat-login --install   # uma vez: guarda o token de login da sua conta
+lowlat-launch                 # inicia a hospedagem
+lowlat-panel                  # abre o painel (ou use a entrada no launcher)
+```
+
+## O que o `--check` exige
+
+Comum: `git`, `cargo`, `rustc` ≥ 1.88, compilador C (`cc`/`gcc`), `python3`,
+`systemctl`, `pkexec`, `busctl`, `zenity`.
+
+Modo completo acrescenta: `pactl`, `pw-link` (PipeWire) e PyGObject com GTK 3
+(`python3-gi` + `gir1.2-gtk-3.0`).
+
+O script implica falta de bibliotecas de runtime (`libvulkan.so.1`,
+`libva.so.2`) e a ausência de host de bandeja, mas não bloqueia por isso.
+Também limpa as variáveis `http_proxy`/`https_proxy` ao clonar e compilar —
+proxies locais costumam quebrar `git` e `cargo`.
+
+Dicas de pacotes para Arch, Debian/Ubuntu e Fedora são impressas quando falta
+alguma coisa.
+
+## Arquivos que o instalador toca
+
+| Caminho | Conteúdo |
+|---|---|
+| `/usr/bin/lowlatd`, `lowlat-login`, `lowlat-launch` | binário patchado + helpers do fork (via `packaging/install.sh`) |
+| `/etc/lowlat/lowlatd.env` | **só a linha `LOWLATD_ARGS`**; `KESSEL_SESSION` e `PULSE_SERVER` são preservados |
+| `~/.local/share/lowlat/{src,audio,panel}` | fonte com patches, scripts de áudio, painel |
+| `~/.local/bin/{lowlat-panel,lowlat-audio,lowlat-launch}` | wrappers do usuário |
+| `~/.config/lowlat/audio.env` | sink físico detectado e apps que ficam no físico |
+| `~/.config/systemd/user/lowlat-*.service` | unidades do painel e do áudio |
+| `~/.config/systemd/user/lowlat-tray.service.d/override.conf` | `LOWLAT_APPROVAL=panel` (modo completo) |
+
+No modo `--core-only` nada disso é instalado: o hook de áudio é removido do
+tray antes de compilar, e a aprovação continua pelo zenity.
+
+## Configuração do áudio
+
+`~/.config/lowlat/audio.env` (criado na instalação):
+
+```
+LOWLAT_SINK=LowlatSink
+LOWLAT_HARDWARE=alsa_output.pci-0000_08_00.6.analog-stereo
+LOWLAT_LOCAL_APPS=discord
+```
+
+Variáveis de ambiente têm precedência. `LOWLAT_LOCAL_APPS` é uma lista de
+nomes de binários separada por vírgulas que devem continuar no sink físico
+enquanto você hospeda.
+
+As unidades de áudio **não** são habilitadas no boot: elas são iniciadas pelo
+tray ou pelo wrapper `lowlat-launch` quando a hospedagem começa, e paradas ao
+sair — inclusive pelo Quit do tray.
+
+## Desinstalação
+
+`./install.sh --uninstall` remove wrappers, painel, áudio e unidades do usuário.
+O binário e os arquivos do sistema podem ser removidos com
+`pkexec sh ~/.local/share/lowlat/src/lowlat-desktop/packaging/install.sh --uninstall`.
+O `/etc/lowlat/lowlatd.env` é mantido de propósito: contém o token de login.
+
+## Origens e licenças
+
+- Host: [nomi-san/lowlat](https://github.com/nomi-san/lowlat) e
+  [chopin014/lowlat-desktop](https://github.com/chopin014/lowlat-desktop), MIT.
+- Painel GTK: adaptado de
+  [cottarts/Open-Parsec-for-Linux](https://github.com/cottarts/Open-Parsec-for-Linux),
+  MIT. Nenhum logo ou arte gráfica do iPadOS foi incluído.
+- Patches: `patches/lowlat-desktop-linux.patch`, gerados contra o commit
+  `d2f0f43ff67df1b3a8a49f5c0118868403f27ef5` da branch `desktop`.
+
+Este projeto é independente da Parsec/Unity e dos mantenedores citados.
