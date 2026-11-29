@@ -86,6 +86,12 @@ LOWLAT_HARDWARE=alsa_output.pci-0000_08_00.6.analog-stereo
 LOWLAT_LOCAL_APPS=discord
 ```
 
+O valor de `LOWLAT_HARDWARE` é detectado na instalação: o instalador usa o
+sink padrão, mas descarta `module-null-sink` (inclusive `LowlatSink` e buses de
+outros apps). Se o padrão estiver num bus virtual, ele escolhe a saída analógica
+da placa, depois outras analógicas, USB e por fim HDMI/DisplayPort. Rodar o
+instalador de novo atualiza a detecção e preserva `LOWLAT_LOCAL_APPS`.
+
 Variáveis de ambiente têm precedência. `LOWLAT_LOCAL_APPS` é uma lista de
 nomes de binários separada por vírgulas que devem continuar no sink físico
 enquanto você hospeda.

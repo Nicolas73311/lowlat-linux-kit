@@ -236,33 +236,84 @@ install_audio() {
     install -m 755 "$DATA/audio/lowlat-audio.sh" "$BIN/lowlat-audio"
     install -m 755 "$DATA/audio/lowlat-launch" "$BIN/lowlat-launch"
 
+    # O sink físico é diferente em cada máquina. O default é a melhor pista,
+    # mas pode estar apontando para um bus virtual de outro app — por isso
+    # todos os module-null-sink são excluídos antes de escolher.
     local physical=""
     if have pactl; then
         physical="$(python3 - <<'PY'
-import json, subprocess
+import json
+import subprocess
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True, stderr=subprocess.DEVNULL)
+
+
 try:
-    default = subprocess.check_output(["pactl", "get-default-sink"], text=True).strip()
-    sinks = json.loads(subprocess.check_output(["pactl", "-f", "json", "list", "sinks"], text=True))
-    if default and not default.startswith(("LowlatSink", "sink-lowlat-")):
-        print(default)
-    else:
-        for s in sinks:
-            name = s["name"]
-            if not name.startswith(("LowlatSink", "sink-lowlat-")):
-                print(name); break
+    sinks = json.loads(output("pactl", "-f", "json", "list", "sinks"))
+    modules = json.loads(output("pactl", "-f", "json", "list", "modules"))
+    default = output("pactl", "get-default-sink").strip()
 except Exception:
-    pass
+    raise SystemExit(0)
+
+virtual = set()
+for module in modules:
+    if module.get("name") == "module-null-sink":
+        for part in module.get("argument", "").split():
+            if part.startswith("sink_name="):
+                virtual.add(part.split("=", 1)[1])
+
+names = [sink["name"] for sink in sinks]
+
+
+def physical(name):
+    return bool(name) and name in names and name not in virtual \
+        and not name.startswith("sink-lowlat-")
+
+
+def score(name):
+    name = name.lower()
+    # Fallback quando o default é um bus virtual: prefira a saída analógica
+    # da placa, depois outras analógicas, USB e por fim HDMI/DisplayPort.
+    if "pci" in name and "analog" in name:
+        return 0
+    if "analog" in name:
+        return 1
+    if "usb" in name:
+        return 2
+    if "hdmi" in name or "dp-" in name:
+        return 3
+    return 4
+
+
+if physical(default):
+    print(default)
+else:
+    candidates = [name for name in names if physical(name)]
+    if candidates:
+        print(min(candidates, key=score))
 PY
 )"
     fi
-    if [ -z "$physical" ]; then
-        warn "não consegui detectar o sink físico; edite ~/.config/lowlat/audio.env."
-        physical="alsa_output.pci-0000_00_00.0.analog-stereo"
+
+    local local_apps="discord"
+    if [ -f "$CFG/audio.env" ]; then
+        local_apps="$(sed -n 's/^LOWLAT_LOCAL_APPS=//p' "$CFG/audio.env" | head -1)"
+        [ -n "$local_apps" ] || local_apps="discord"
     fi
-    if [ ! -f "$CFG/audio.env" ]; then
-        printf 'LOWLAT_SINK=LowlatSink\nLOWLAT_HARDWARE=%s\nLOWLAT_LOCAL_APPS=discord\n' "$physical" > "$CFG/audio.env"
+    if [ -n "$physical" ]; then
+        printf 'LOWLAT_SINK=LowlatSink\nLOWLAT_HARDWARE=%s\nLOWLAT_LOCAL_APPS=%s\n' \
+            "$physical" "$local_apps" > "$CFG/audio.env"
         chmod 600 "$CFG/audio.env"
         info "Sink físico detectado: $physical"
+    else
+        warn "não consegui detectar o sink físico; edite ~/.config/lowlat/audio.env."
+        if [ ! -f "$CFG/audio.env" ]; then
+            printf 'LOWLAT_SINK=LowlatSink\nLOWLAT_HARDWARE=\nLOWLAT_LOCAL_APPS=%s\n' \
+                "$local_apps" > "$CFG/audio.env"
+            chmod 600 "$CFG/audio.env"
+        fi
     fi
     install -m 644 "$KIT/units/lowlat-audio-session.service" "$UNITS/"
     install -m 644 "$KIT/units/lowlat-audio-routing.service" "$UNITS/"
