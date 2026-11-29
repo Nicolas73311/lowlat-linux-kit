@@ -304,7 +304,7 @@ build_and_install_core() {
 
 install_audio() {
     info "Instalando roteamento de áudio..."
-    mkdir -p "$DATA/audio" "$CFG" "$UNITS"
+    mkdir -p "$DATA/audio" "$CFG" "$UNITS" "$BIN"
     cp "$KIT"/audio/*.py "$KIT"/audio/lowlat-audio.sh "$KIT"/audio/lowlat-launch "$DATA/audio/"
     chmod 755 "$DATA/audio/lowlat-audio.sh" "$DATA/audio/lowlat-launch"
     install -m 755 "$DATA/audio/lowlat-audio.sh" "$BIN/lowlat-audio"
@@ -397,7 +397,7 @@ PY
 
 install_panel() {
     info "Instalando painel GTK..."
-    mkdir -p "$DATA/panel" "$UNITS" "$DESKTOP"
+    mkdir -p "$DATA/panel" "$UNITS" "$DESKTOP" "$BIN"
     cp "$KIT"/panel/*.py "$DATA/panel/"
     cat > "$BIN/lowlat-panel" <<EOF
 #!/bin/sh
