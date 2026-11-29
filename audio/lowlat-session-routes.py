@@ -8,6 +8,7 @@ aplicativos que devem continuar no sink físico (padrão: discord).
 """
 import json
 import os
+import shutil
 import signal
 import subprocess
 from pathlib import Path
@@ -47,11 +48,31 @@ def save():
 def links(up):
     if not HARDWARE:
         return
-    for channel in ("FL", "FR"):
-        args = (f"{BUS}:monitor_{channel}", f"{HARDWARE}:playback_{channel}")
-        subprocess.run(["pw-link", "-d" if up else "-u", *args], capture_output=True)
-        if up:
-            subprocess.run(["pw-link", *args], capture_output=True)
+    if shutil.which("pw-link"):
+        for channel in ("FL", "FR"):
+            args = (f"{BUS}:monitor_{channel}", f"{HARDWARE}:playback_{channel}")
+            subprocess.run(["pw-link", "-d" if up else "-u", *args], capture_output=True)
+            if up:
+                subprocess.run(["pw-link", *args], capture_output=True)
+        return
+
+    # Distros só com PulseAudio não têm pw-link: o monitor vai para o físico
+    # por module-loopback (o mesmo que lowlat-keep-routes.py mantém).
+    modules = get("modules")
+    found = []
+    for module in modules:
+        argument = module.get("argument", "")
+        if (module.get("name") == "module-loopback"
+                and f"source={BUS}.monitor" in argument
+                and f"sink={HARDWARE}" in argument):
+            found.append(str(module["index"]))
+    if up and not found:
+        run("pactl", "load-module", "module-loopback",
+            f"source={BUS}.monitor", f"sink={HARDWARE}", "latency_msec=20",
+            "source_dont_move=true", "sink_dont_move=true")
+    elif not up:
+        for index in found:
+            run("pactl", "unload-module", index)
 
 
 def reconcile():

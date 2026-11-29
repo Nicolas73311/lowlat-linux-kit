@@ -5,7 +5,7 @@ After=pipewire-pulse.service wireplumber.service
 [Service]
 Type=simple
 Environment=XDG_RUNTIME_DIR=%t
-ExecStart=/usr/bin/python3 %h/.local/share/lowlat/audio/lowlat-session-routes.py
+ExecStart=/usr/bin/env python3 %h/.local/share/lowlat/audio/lowlat-session-routes.py
 TimeoutStopSec=15
 KillMode=mixed
 

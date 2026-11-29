@@ -58,6 +58,13 @@ O script implica falta de bibliotecas de runtime (`libvulkan.so.1`,
 Também limpa as variáveis `http_proxy`/`https_proxy` ao clonar e compilar —
 proxies locais costumam quebrar `git` e `cargo`.
 
+Serve para qualquer distro com systemd (user manager ativo, polkit e
+`pkexec`). As units usam `%h`/`%t` e `/usr/bin/env python3`, sem caminhos
+fixos de usuário. Em distros com apenas PulseAudio, `pw-link` não é exigido:
+o monitor do bus é ligado ao sink físico com `module-loopback`. As dicas de
+pacotes cobrem Arch, Debian/Ubuntu, Fedora e openSUSE; em outras, o instalador
+lista genericamente o que falta.
+
 Dicas de pacotes para Arch, Debian/Ubuntu e Fedora são impressas quando falta
 alguma coisa.
 

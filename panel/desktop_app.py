@@ -7,6 +7,7 @@ convidados, permissoes, aprovacao e latencias. Nao substitui o icone da bandeja.
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -226,8 +227,9 @@ class App(Gtk.Application):
         self.approval_seen = ident
 
     def open_parsec(self):
-        if os.path.exists("/usr/bin/parsecd"):
-            subprocess.Popen(["/usr/bin/parsecd"])
+        client = shutil.which("parsecd")
+        if client:
+            subprocess.Popen([client])
             self.tell("Cliente Parsec aberto no Xwayland.")
         else:
             self.tell("Cliente Parsec não encontrado.")
@@ -411,7 +413,7 @@ class App(Gtk.Application):
         )
         try:
             done = subprocess.run(
-                ["/usr/bin/pkexec", "/bin/sh", "-c",
+                [shutil.which("pkexec") or "pkexec", "/bin/sh", "-c",
                  'python3 -c "$1" "$2" && systemctl restart lowlatd.service',
                  "sh", script, text],
                 capture_output=True, text=True, timeout=120,

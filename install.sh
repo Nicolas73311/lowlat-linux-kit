@@ -69,6 +69,11 @@ os_hints() {
                          python3 python3-gi gir1.2-gtk-3.0 pipewire pipewire-pulse \\
                          zenity polkit mesa-vulkan-drivers libva2"
             ;;
+        opensuse*|sles)
+            echo "  openSUSE: sudo zypper install git cargo rust gcc pkgconf python3 \\
+                         python3-gobject gtk3 pipewire pipewire-pulse zenity polkit \\
+                         mesa-vulkan-drivers libva2"
+            ;;
         fedora|nobara)
             echo "  Fedora: sudo dnf install git cargo rust gcc pkgconf python3 \\
                          python3-gobject gtk3 pipewire pipewire-pulse-utils \\
@@ -96,7 +101,9 @@ check_deps() {
 
     if [ "$MODE" = full ]; then
         need pactl
-        need pw-link
+        # pw-link é de PipeWire; em distros só com PulseAudio usamos
+        # module-loopback, então não é obrigatório.
+        have pw-link || warn "pw-link ausente: o áudio usará module-loopback do PulseAudio."
         if ! python3 -c "import gi; gi.require_version('Gtk','3.0'); from gi.repository import Gtk" >/dev/null 2>&1; then
             missing+=("python3-gi+Gtk3")
         fi
@@ -117,11 +124,13 @@ check_deps() {
     # Bibliotecas de runtime: aviso, não bloqueio (nomes variam por distro).
     # Capturamos a saída antes do grep: com pipefail, um grep -q que fecha o
     # pipe cedo faz o ldconfig terminar por SIGPIPE e o teste falso.
-    local libs
-    libs="$(ldconfig -p 2>/dev/null || true)"
-    for lib in libvulkan.so.1 libva.so.2; do
-        grep -qF "$lib" <<< "$libs" || warn "$lib não encontrado — encode/vulkan podem falhar."
-    done
+    if have ldconfig; then
+        local libs
+        libs="$(ldconfig -p 2>/dev/null || true)"
+        for lib in libvulkan.so.1 libva.so.2; do
+            grep -qF "$lib" <<< "$libs" || warn "$lib não encontrado — encode/vulkan podem falhar."
+        done
+    fi
     local session_state
     session_state="$(systemctl --user is-system-running 2>/dev/null || true)"
     case "$session_state" in
