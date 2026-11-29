@@ -19,6 +19,8 @@ basta o cliente oficial (Windows/Android/Linux) para conectar.
 ## Uso
 
 ```sh
+git clone https://github.com/Nicolas73311/lowlat-linux-kit
+cd lowlat-linux-kit
 ./install.sh                      # abre o menu numerado
 ```
 
