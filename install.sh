@@ -331,4 +331,16 @@ if [ "$MODE" = full ]; then
     install_audio
     install_panel
 fi
+
 info "Pronto."
+cat <<'EOF'
+
+============================================================
+IMPORTANTE — falta o login na sua conta Parsec:
+
+    sudo lowlat-login --install   # uma vez: guarda o token de login da sua conta
+
+Sem isso o host não aparece na lista de computadores do Parsec.
+Depois do login: lowlat-launch (iniciar) e lowlat-panel (painel).
+============================================================
+EOF
