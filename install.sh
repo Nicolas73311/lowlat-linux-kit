@@ -15,9 +15,9 @@ DESKTOP="$HOME/.local/share/applications"
 
 MODE=full
 CHECK=0
-DEPS=0
 UNINSTALL=0
 missing=()
+missing_keys=()
 
 menu() {
     cat <<'EOF'
@@ -25,7 +25,7 @@ menu() {
 ===== lowlat para Linux desktop =====
 
   1) Verificar dependências (instalação completa)
-  2) Instalar dependências automaticamente
+  2) Verificar dependências (somente lowlat)
   3) Instalar tudo: lowlat + painel + áudio
   4) Instalar somente o lowlat (sem painel e sem áudio)
   5) Desinstalar os arquivos deste kit
@@ -41,7 +41,7 @@ read -r choice
 
 case "$choice" in
     1) CHECK=1; MODE=full ;;
-    2) DEPS=1; MODE=full ;;
+    2) CHECK=1; MODE=core ;;
     3) MODE=full ;;
     4) MODE=core ;;
     5) UNINSTALL=1 ;;
@@ -54,7 +54,7 @@ info() { printf '==> %s\n' "$*"; }
 warn() { printf 'aviso: %s\n' "$*" >&2; }
 die() { printf 'erro: %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
-need() { have "$1" || missing+=("$1"); }
+need() { have "$1" || { missing+=("$1"); missing_keys+=("$1"); }; }
 
 os_hints() {
     local id=""
@@ -89,6 +89,7 @@ os_hints() {
 
 check_deps() {
     missing=()
+    missing_keys=()
     info "Verificando dependências (modo: $MODE)"
     need git
     need cargo
@@ -98,7 +99,7 @@ check_deps() {
     need pkexec
     need busctl
     need zenity
-    if have cc || have gcc; then :; else missing+=("cc|gcc"); fi
+    if have cc || have gcc; then :; else missing+=("cc|gcc"); missing_keys+=("compiler"); fi
 
     if [ "$MODE" = full ]; then
         need pactl
@@ -107,6 +108,7 @@ check_deps() {
         have pw-link || warn "pw-link ausente: o áudio usará module-loopback do PulseAudio."
         if ! python3 -c "import gi; gi.require_version('Gtk','3.0'); from gi.repository import Gtk" >/dev/null 2>&1; then
             missing+=("python3-gi+Gtk3")
+            missing_keys+=("gtk3")
         fi
     fi
 
@@ -155,8 +157,39 @@ check_deps() {
     info "Dependências OK."
 }
 
+# Cada dependência lógica vira o pacote correspondente no manager da distro.
+packages_for_key() {
+    local key="$1" pm="$2"
+    case "$key" in
+        git) printf 'git' ;;
+        cargo) printf 'cargo' ;;
+        rustc) [ "$pm" = pacman ] && printf 'rust' || printf 'rustc' ;;
+        python3) [ "$pm" = pacman ] && printf 'python' || printf 'python3' ;;
+        compiler) case "$pm" in apt) printf 'build-essential' ;; *) printf 'gcc' ;; esac ;;
+        zenity) printf 'zenity' ;;
+        pkexec) printf 'polkit' ;;
+        systemctl|busctl) printf 'systemd' ;;
+        pactl) case "$pm" in
+                   pacman) printf 'pipewire-pulse' ;;
+                   apt) printf 'pipewire-pulse pulseaudio-utils' ;;
+                   *) printf 'pulseaudio-utils' ;;
+               esac ;;
+        gtk3) case "$pm" in
+                  pacman) printf 'python-gobject gtk3' ;;
+                  apt) printf 'python3-gi gir1.2-gtk-3.0' ;;
+                  *) printf 'python3-gobject gtk3' ;;
+              esac ;;
+    esac
+}
+
 install_deps() {
-    local pm="" candidate root=() pkgs
+    # Nada faltando: não chama pkexec, segue a instalação normalmente.
+    if [ "${#missing_keys[@]}" -eq 0 ]; then
+        info "Nenhuma dependência faltando; seguindo a instalação."
+        return 0
+    fi
+
+    local pm="" candidate root=() pkgs="" key package
     for candidate in pacman apt dnf zypper; do
         if have "$candidate"; then pm="$candidate"; break; fi
     done
@@ -170,14 +203,18 @@ install_deps() {
         die "sem pkexec nem sudo: não posso instalar pacotes."
     fi
 
-    case "$pm" in
-        pacman) pkgs="git rust cargo gcc pkgconf python python-gobject gtk3 pipewire pipewire-pulse zenity polkit vulkan-icd-loader libva-mesa-driver libva-intel-driver" ;;
-        apt) pkgs="git cargo rustc build-essential pkg-config python3 python3-gi gir1.2-gtk-3.0 pipewire pipewire-pulse zenity polkit mesa-vulkan-drivers libva2 pulseaudio-utils" ;;
-        dnf) pkgs="git cargo rust gcc pkgconf python3 python3-gobject gtk3 pipewire pipewire-pulse zenity polkit mesa-vulkan-drivers libva pulseaudio-utils" ;;
-        zypper) pkgs="git cargo rust gcc pkgconf python3 python3-gobject gtk3 pipewire pipewire-pulse zenity polkit mesa-vulkan-drivers libva2 pulseaudio-utils" ;;
-    esac
+    # Só os pacotes que faltam, sem repetir (python3-gi pode vir de duas chaves).
+    for key in "${missing_keys[@]}"; do
+        for package in $(packages_for_key "$key" "$pm"); do
+            case " $pkgs " in
+                *" $package "*) ;;
+                *) pkgs="${pkgs:+$pkgs }$package" ;;
+            esac
+        done
+    done
+    [ -n "$pkgs" ] || die "não soube mapear as dependências faltantes para $pm."
 
-    info "Instalando dependências com $pm (pode pedir senha)..."
+    info "Instalando somente o que falta com $pm: $pkgs (pode pedir senha)..."
     case "$pm" in
         pacman) "${root[@]}" pacman -S --needed --noconfirm $pkgs ;;
         apt) "${root[@]}" apt update && "${root[@]}" apt install -y $pkgs ;;
@@ -413,13 +450,11 @@ if [ "$UNINSTALL" -eq 1 ]; then
     exit 0
 fi
 
-if [ "$DEPS" -eq 1 ]; then
-    install_deps
-    exit 0
-fi
-
 if ! check_deps; then
-    warn "Dependências faltando; tentando instalar automaticamente."
+    if [ "$CHECK" -eq 1 ]; then
+        die "dependências faltando"
+    fi
+    warn "Dependências faltando; instalando automaticamente para o modo $MODE."
     install_deps || die "não foi possível instalar as dependências"
 fi
 

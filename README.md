@@ -28,7 +28,7 @@ O menu:
 
 ```
   1) Verificar dependências (instalação completa)
-  2) Instalar dependências automaticamente
+  2) Verificar dependências (somente lowlat)
   3) Instalar tudo: lowlat + painel + áudio
   4) Instalar somente o lowlat (sem painel e sem áudio)
   5) Desinstalar os arquivos deste kit
@@ -37,11 +37,13 @@ O menu:
 
 O menu aparece sempre que você roda `./install.sh` — basta digitar o número e Enter.
 
-A opção **2** detecta o package manager (`pacman`, `apt`, `dnf` ou `zypper`)
-e instala os pacotes faltantes com `pkexec` (ou `sudo`, se não houver pkexec),
-pedindo senha quando necessário. Se você escolher instalar (3 ou 4) e faltar
-alguma dependência, o próprio instalador faz isso automaticamente antes de
-continuar.
+As opções **1 e 2** só verificam. As opções **3 e 4** detectam o package
+manager (`pacman`, `apt`, `dnf` ou `zypper`) e instalam **somente o que falta**,
+com `pkexec` (ou `sudo`), pedindo senha quando necessário. Cada dependência
+faltante é mapeada para o pacote da distro: a opção **3** pode acrescentar
+PyGObject/GTK3 e PipeWire (painel e áudio); a opção **4** cobre só
+toolchain/compile, zenity e polkit. Se nada estiver faltando, o instalador
+segue direto, sem chamar `pkexec`.
 
 Depois de instalar:
 
