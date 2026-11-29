@@ -248,11 +248,13 @@ prepare_source() {
     fi
     git -C "$SRC" fetch --all --quiet 2>/dev/null || true
     git -C "$SRC" checkout --quiet "$PIN"
+    git -C "$SRC" checkout -- .
     if git -C "$SRC" apply --check "$KIT/patches/lowlat-desktop-linux.patch" >/dev/null 2>&1; then
         git -C "$SRC" apply "$KIT/patches/lowlat-desktop-linux.patch"
         info "Patches aplicados (DCC, latências, áudio, aprovação)."
     elif grep -q 'ImageLayout::GENERAL' "$SRC/crates/capture/src/vulkan.rs" &&
-         grep -q 'round2(guest.metrics.video.encode_ms)' "$SRC/crates/daemon/src/app.rs"; then
+         grep -q 'round2(guest.metrics.video.encode_ms)' "$SRC/crates/daemon/src/app.rs" &&
+         grep -q 'lowlat-audio-session.service' "$SRC/crates/daemon/src/main.rs"; then
         info "Patches já aplicados."
     else
         die "o fonte tem alterações locais; não sei se os patches já estão aplicados."
