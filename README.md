@@ -28,7 +28,7 @@ O menu:
 
 ```
   1) Verificar dependências (instalação completa)
-  2) Verificar dependências (somente lowlat)
+  2) Instalar dependências automaticamente
   3) Instalar tudo: lowlat + painel + áudio
   4) Instalar somente o lowlat (sem painel e sem áudio)
   5) Desinstalar os arquivos deste kit
@@ -36,6 +36,12 @@ O menu:
 ```
 
 O menu aparece sempre que você roda `./install.sh` — basta digitar o número e Enter.
+
+A opção **2** detecta o package manager (`pacman`, `apt`, `dnf` ou `zypper`)
+e instala os pacotes faltantes com `pkexec` (ou `sudo`, se não houver pkexec),
+pedindo senha quando necessário. Se você escolher instalar (3 ou 4) e faltar
+alguma dependência, o próprio instalador faz isso automaticamente antes de
+continuar.
 
 Depois de instalar:
 

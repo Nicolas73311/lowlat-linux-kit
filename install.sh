@@ -15,6 +15,7 @@ DESKTOP="$HOME/.local/share/applications"
 
 MODE=full
 CHECK=0
+DEPS=0
 UNINSTALL=0
 missing=()
 
@@ -24,7 +25,7 @@ menu() {
 ===== lowlat para Linux desktop =====
 
   1) Verificar dependências (instalação completa)
-  2) Verificar dependências (somente lowlat)
+  2) Instalar dependências automaticamente
   3) Instalar tudo: lowlat + painel + áudio
   4) Instalar somente o lowlat (sem painel e sem áudio)
   5) Desinstalar os arquivos deste kit
@@ -40,7 +41,7 @@ read -r choice
 
 case "$choice" in
     1) CHECK=1; MODE=full ;;
-    2) CHECK=1; MODE=core ;;
+    2) DEPS=1; MODE=full ;;
     3) MODE=full ;;
     4) MODE=core ;;
     5) UNINSTALL=1 ;;
@@ -152,6 +153,38 @@ check_deps() {
         return 1
     fi
     info "Dependências OK."
+}
+
+install_deps() {
+    local pm="" candidate root=() pkgs
+    for candidate in pacman apt dnf zypper; do
+        if have "$candidate"; then pm="$candidate"; break; fi
+    done
+    [ -n "$pm" ] || die "nenhum package manager conhecido (pacman, apt, dnf, zypper) encontrado."
+
+    if have pkexec; then
+        root=(pkexec)
+    elif have sudo; then
+        root=(sudo)
+    else
+        die "sem pkexec nem sudo: não posso instalar pacotes."
+    fi
+
+    case "$pm" in
+        pacman) pkgs="git rust cargo gcc pkgconf python python-gobject gtk3 pipewire pipewire-pulse zenity polkit vulkan-icd-loader libva-mesa-driver libva-intel-driver" ;;
+        apt) pkgs="git cargo rustc build-essential pkg-config python3 python3-gi gir1.2-gtk-3.0 pipewire pipewire-pulse zenity polkit mesa-vulkan-drivers libva2 pulseaudio-utils" ;;
+        dnf) pkgs="git cargo rust gcc pkgconf python3 python3-gobject gtk3 pipewire pipewire-pulse zenity polkit mesa-vulkan-drivers libva pulseaudio-utils" ;;
+        zypper) pkgs="git cargo rust gcc pkgconf python3 python3-gobject gtk3 pipewire pipewire-pulse zenity polkit mesa-vulkan-drivers libva2 pulseaudio-utils" ;;
+    esac
+
+    info "Instalando dependências com $pm (pode pedir senha)..."
+    case "$pm" in
+        pacman) "${root[@]}" pacman -S --needed --noconfirm $pkgs ;;
+        apt) "${root[@]}" apt update && "${root[@]}" apt install -y $pkgs ;;
+        dnf) "${root[@]}" dnf install -y $pkgs ;;
+        zypper) "${root[@]}" zypper --non-interactive install $pkgs ;;
+    esac
+    check_deps
 }
 
 write_env_args() {
@@ -380,7 +413,15 @@ if [ "$UNINSTALL" -eq 1 ]; then
     exit 0
 fi
 
-check_deps || die "dependências faltando"
+if [ "$DEPS" -eq 1 ]; then
+    install_deps
+    exit 0
+fi
+
+if ! check_deps; then
+    warn "Dependências faltando; tentando instalar automaticamente."
+    install_deps || die "não foi possível instalar as dependências"
+fi
 
 if [ "$CHECK" -eq 1 ]; then
     exit 0
