@@ -51,13 +51,14 @@ lowlat-launch                 # inicia a hospedagem
 lowlat-panel                  # abre o painel (ou use a entrada no launcher)
 ```
 
-## O que o `--check` exige
+## Dependências verificadas
 
 Comum: `git`, `cargo`, `rustc` ≥ 1.88, compilador C (`cc`/`gcc`), `python3`,
 `systemctl`, `pkexec`, `busctl`, `zenity`.
 
-Modo completo acrescenta: `pactl`, `pw-link` (PipeWire) e PyGObject com GTK 3
-(`python3-gi` + `gir1.2-gtk-3.0`).
+Modo completo acrescenta `pactl` e PyGObject com GTK 3 (`python3-gi` +
+`gir1.2-gtk-3.0`); `pw-link` é opcional (com PulseAudio puro usa-se
+`module-loopback`).
 
 O script implica falta de bibliotecas de runtime (`libvulkan.so.1`,
 `libva.so.2`) e a ausência de host de bandeja, mas não bloqueia por isso.
@@ -71,9 +72,6 @@ o monitor do bus é ligado ao sink físico com `module-loopback`. As dicas de
 pacotes cobrem Arch, Debian/Ubuntu, Fedora e openSUSE; em outras, o instalador
 lista genericamente o que falta.
 
-Dicas de pacotes para Arch, Debian/Ubuntu e Fedora são impressas quando falta
-alguma coisa.
-
 ## Arquivos que o instalador toca
 
 | Caminho | Conteúdo |
@@ -86,7 +84,7 @@ alguma coisa.
 | `~/.config/systemd/user/lowlat-*.service` | unidades do painel e do áudio |
 | `~/.config/systemd/user/lowlat-tray.service.d/override.conf` | `LOWLAT_APPROVAL=panel` (modo completo) |
 
-No modo `--core-only` nada disso é instalado: o hook de áudio é removido do
+Na opção 2 nada disso é instalado: o hook de áudio é removido do
 tray antes de compilar, e a aprovação continua pelo zenity.
 
 ## Configuração do áudio
@@ -95,7 +93,7 @@ tray antes de compilar, e a aprovação continua pelo zenity.
 
 ```
 LOWLAT_SINK=LowlatSink
-LOWLAT_HARDWARE=alsa_output.pci-0000_08_00.6.analog-stereo
+LOWLAT_HARDWARE=<sink-físico-detectado>
 LOWLAT_LOCAL_APPS=discord
 ```
 
@@ -115,7 +113,7 @@ sair — inclusive pelo Quit do tray.
 
 ## Desinstalação
 
-`./install.sh --uninstall` remove wrappers, painel, áudio e unidades do usuário.
+Escolha a opção 3 no menu (`./install.sh`) para remover wrappers, painel, áudio e unidades do usuário.
 O binário e os arquivos do sistema podem ser removidos com
 `pkexec sh ~/.local/share/lowlat/src/lowlat-desktop/packaging/install.sh --uninstall`.
 O `/etc/lowlat/lowlatd.env` é mantido de propósito: contém o token de login.

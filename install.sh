@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Instalador do lowlat-desktop com patches para Linux desktop + painel GTK +
-# roteamento de áudio. Uso: ./install.sh [--check] [--core-only] [--uninstall] [-y]
+# roteamento de áudio. Rode ./install.sh e escolha 1 (tudo), 2 (só lowlat)
+# ou 3 (desinstalar). A verificação de dependências é parte da instalação.
 set -euo pipefail
 
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
