@@ -27,23 +27,21 @@ cd lowlat-linux-kit
 O menu:
 
 ```
-  1) Verificar dependências (instalação completa)
-  2) Verificar dependências (somente lowlat)
-  3) Instalar tudo: lowlat + painel + áudio
-  4) Instalar somente o lowlat (sem painel e sem áudio)
-  5) Desinstalar os arquivos deste kit
+  1) Instalar tudo: lowlat + painel + áudio
+  2) Instalar somente o lowlat (sem painel e sem áudio)
+  3) Desinstalar os arquivos deste kit
   0) Sair
 ```
 
 O menu aparece sempre que você roda `./install.sh` — basta digitar o número e Enter.
 
-As opções **1 e 2** só verificam. As opções **3 e 4** detectam o package
-manager (`pacman`, `apt`, `dnf` ou `zypper`) e instalam **somente o que falta**,
-com `pkexec` (ou `sudo`), pedindo senha quando necessário. Cada dependência
-faltante é mapeada para o pacote da distro: a opção **3** pode acrescentar
-PyGObject/GTK3 e PipeWire (painel e áudio); a opção **4** cobre só
-toolchain/compile, zenity e polkit. Se nada estiver faltando, o instalador
-segue direto, sem chamar `pkexec`.
+As opções **1 e 2** já verificam as dependências como primeiro passo. Se
+faltar algo, detectam o package manager (`pacman`, `apt`, `dnf` ou `zypper`) e
+instalam **somente o que falta**, com `pkexec` (ou `sudo`), pedindo senha
+quando necessário. Cada dependência faltante é mapeada para o pacote da
+distro: a opção **1** pode acrescentar PyGObject/GTK3 e PipeWire (painel e
+áudio); a opção **2** cobre só toolchain/compile, zenity e polkit. Se nada
+estiver faltando, o instalador segue direto, sem chamar `pkexec`.
 
 Depois de instalar:
 

@@ -14,7 +14,6 @@ UNITS="$HOME/.config/systemd/user"
 DESKTOP="$HOME/.local/share/applications"
 
 MODE=full
-CHECK=0
 UNINSTALL=0
 missing=()
 missing_keys=()
@@ -24,11 +23,9 @@ menu() {
 
 ===== lowlat para Linux desktop =====
 
-  1) Verificar dependências (instalação completa)
-  2) Verificar dependências (somente lowlat)
-  3) Instalar tudo: lowlat + painel + áudio
-  4) Instalar somente o lowlat (sem painel e sem áudio)
-  5) Desinstalar os arquivos deste kit
+  1) Instalar tudo: lowlat + painel + áudio
+  2) Instalar somente o lowlat (sem painel e sem áudio)
+  3) Desinstalar os arquivos deste kit
   0) Sair
 
 EOF
@@ -40,14 +37,12 @@ menu
 read -r choice
 
 case "$choice" in
-    1) CHECK=1; MODE=full ;;
-    2) CHECK=1; MODE=core ;;
-    3) MODE=full ;;
-    4) MODE=core ;;
-    5) UNINSTALL=1 ;;
+    1) MODE=full ;;
+    2) MODE=core ;;
+    3) UNINSTALL=1 ;;
     0|q|Q|sair|Sair|SAIR) echo "Cancelado."; exit 0 ;;
     -h|--help|h|help) menu; exit 0 ;;
-    *) printf 'erro: opção inválida: %s (use 1, 2, 3, 4, 5 ou 0)\n' "$choice" >&2; exit 2 ;;
+    *) printf 'erro: opção inválida: %s (use 1, 2, 3 ou 0)\n' "$choice" >&2; exit 2 ;;
 esac
 
 info() { printf '==> %s\n' "$*"; }
@@ -451,15 +446,8 @@ if [ "$UNINSTALL" -eq 1 ]; then
 fi
 
 if ! check_deps; then
-    if [ "$CHECK" -eq 1 ]; then
-        die "dependências faltando"
-    fi
     warn "Dependências faltando; instalando automaticamente para o modo $MODE."
     install_deps || die "não foi possível instalar as dependências"
-fi
-
-if [ "$CHECK" -eq 1 ]; then
-    exit 0
 fi
 
 build_and_install_core
