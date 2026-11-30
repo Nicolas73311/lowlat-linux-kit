@@ -407,6 +407,7 @@ install_panel() {
 exec python3 "\$HOME/.local/share/lowlat/panel/desktop_app.py" "\$@"
 EOF
     chmod 755 "$BIN/lowlat-panel"
+    install -m 755 "$KIT/bin/lowlat-approve" "$BIN/lowlat-approve"
     cat > "$DESKTOP/lowlat-panel.desktop" <<EOF
 [Desktop Entry]
 Type=Application
@@ -431,7 +432,7 @@ uninstall_kit() {
     info "Removendo arquivos do kit..."
     systemctl --user disable --now lowlat-panel.service >/dev/null 2>&1 || true
     systemctl --user stop lowlat-audio-session.service lowlat-audio-routing.service >/dev/null 2>&1 || true
-    rm -f "$BIN/lowlat-panel" "$BIN/lowlat-audio" "$BIN/lowlat-launch"
+    rm -f "$BIN/lowlat-panel" "$BIN/lowlat-approve" "$BIN/lowlat-audio" "$BIN/lowlat-launch"
     rm -f "$DESKTOP/lowlat-panel.desktop"
     rm -f "$UNITS/lowlat-audio-session.service" "$UNITS/lowlat-audio-routing.service" \
           "$UNITS/lowlat-panel.service" "$UNITS/lowlat-tray.service.d/override.conf"

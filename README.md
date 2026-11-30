@@ -51,6 +51,25 @@ lowlat-launch                 # inicia a hospedagem
 lowlat-panel                  # abre o painel (ou use a entrada no launcher)
 ```
 
+## Pedidos de conexão: notificação, som e atalho
+
+Quando chega um pedido de conexão, o painel emite uma notificação na área de
+trabalho e toca um bip curto **somente no sink físico local** — nunca no
+`LowlatSink`, para o convidado não ouvir. O sink é lido de `LOWLAT_HARDWARE` em
+`~/.config/lowlat/audio.env`, ou detectado via `pactl` (descartando
+`module-null-sink` e buses `lowlat`).
+
+`Ctrl+F1` aceita o pedido pendente (equivale a `lowlat-approve`); use
+`lowlat-approve --deny` para recusar pelo terminal. Para usar o atalho no Niri,
+adicione ao seu `keybinds.kdl`:
+
+```kdl
+Ctrl+F1 { spawn "lowlat-approve"; }
+```
+
+**O instalador não mexe na sua config do Niri** — a linha acima é adicionada por
+você.
+
 ## Dependências verificadas
 
 Comum: `git`, `cargo`, `rustc` ≥ 1.88, compilador C (`cc`/`gcc`), `python3`,
@@ -79,7 +98,7 @@ lista genericamente o que falta.
 | `/usr/bin/lowlatd`, `lowlat-login`, `lowlat-launch` | binário patchado + helpers do fork (via `packaging/install.sh`) |
 | `/etc/lowlat/lowlatd.env` | **só a linha `LOWLATD_ARGS`**; `KESSEL_SESSION` e `PULSE_SERVER` são preservados |
 | `~/.local/share/lowlat/{src,audio,panel}` | fonte com patches, scripts de áudio, painel |
-| `~/.local/bin/{lowlat-panel,lowlat-audio,lowlat-launch}` | wrappers do usuário |
+| `~/.local/bin/{lowlat-panel,lowlat-audio,lowlat-launch,lowlat-approve}` | wrappers do usuário |
 | `~/.config/lowlat/audio.env` | sink físico detectado e apps que ficam no físico |
 | `~/.config/systemd/user/lowlat-*.service` | unidades do painel e do áudio |
 | `~/.config/systemd/user/lowlat-tray.service.d/override.conf` | `LOWLAT_APPROVAL=panel` (modo completo) |

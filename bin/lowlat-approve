@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Aprova (ou recusa com --deny) o pedido de conexão pendente do lowlat."""
+import json
+import os
+import socket
+import struct
+import sys
+import time
+
+STATE = os.path.join(
+    os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}",
+    "lowlat-approval.json",
+)
+SOCKET = "/run/lowlatd/session"
+
+
+def send(sock, message):
+    body = json.dumps(message).encode()
+    sock.sendall(struct.pack("<I", len(body)) + body)
+
+
+def fail(message):
+    print(message)
+    raise SystemExit(1)
+
+
+def main():
+    allow = "--deny" not in sys.argv[1:]
+    try:
+        with open(STATE) as fh:
+            pending = json.load(fh)
+        ident = pending["id"]
+        ts = float(pending["ts"])
+    except (OSError, ValueError, TypeError, KeyError):
+        fail("Nenhum pedido pendente.")
+    if ident is None or time.time() - ts > 60:
+        fail("Nenhum pedido pendente.")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(3)
+            sock.connect(SOCKET)
+            send(sock, {"version": 1, "role": "tray", "can": []})
+            send(sock, {"approval": {"id": ident, "allow": allow}})
+    except (OSError, ValueError) as error:
+        fail(f"Falha ao contatar o host: {error}")
+    try:
+        os.unlink(STATE)
+    except OSError:
+        pass
+    print(f"Aprovado {ident}." if allow else f"Recusado {ident}.")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except SystemExit:
+        raise
+    except Exception as error:
+        print(f"Falha: {error}")
+        raise SystemExit(1)

@@ -5,12 +5,17 @@ Interface GTK independente (baseada no painel do Open-Parsec for Linux, MIT)
 que fala diretamente com /run/lowlatd/session como um tray extra: status,
 convidados, permissoes, aprovacao e latencias. Nao substitui o icone da bandeja.
 """
+import json
+import math
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import threading
+import time
+import wave
 
 import gi
 
@@ -21,6 +26,112 @@ from host_channel import Channel
 
 DEVICES = (("gamepad", 0), ("keyboard", 1), ("mouse", 2))
 BITRATES = (5, 10, 20, 50)
+
+
+def approval_path():
+    runtime = GLib.get_user_runtime_dir() or f"/run/user/{os.getuid()}"
+    return os.path.join(runtime, "lowlat-approval.json")
+
+
+def clear_approval_file():
+    try:
+        os.unlink(approval_path())
+    except OSError:
+        pass
+
+
+def write_approval_file(ident, label):
+    path = approval_path()
+    tmp = f"{path}.tmp.{os.getpid()}"
+    try:
+        with open(tmp, "w") as fh:
+            json.dump({"id": ident, "label": label, "ts": time.time()}, fh)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def local_sink():
+    """Sink físico local para o alerta — nunca o LowlatSink virtual."""
+    env_file = os.path.join(os.path.expanduser("~"), ".config", "lowlat", "audio.env")
+    config = {}
+    try:
+        with open(env_file) as fh:
+            for line in fh:
+                key, sep, value = line.strip().partition("=")
+                if sep:
+                    config[key.strip()] = value.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    if config.get("LOWLAT_HARDWARE"):
+        return config["LOWLAT_HARDWARE"]
+
+    def output(*args):
+        return subprocess.check_output(
+            args, text=True, stderr=subprocess.DEVNULL, timeout=5
+        )
+
+    sinks, modules = [], []
+    try:
+        sinks = json.loads(output("pactl", "-f", "json", "list", "sinks"))
+        modules = json.loads(output("pactl", "-f", "json", "list", "modules"))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+
+    virtual = set()
+    for module in modules:
+        if module.get("name") == "module-null-sink":
+            for part in str(module.get("argument", "")).split():
+                if part.startswith("sink_name="):
+                    virtual.add(part.split("=", 1)[1])
+
+    def safe(name):
+        name = (name or "").strip()
+        return bool(name) and name not in virtual and "lowlat" not in name.lower()
+
+    names = [s.get("name") for s in sinks if isinstance(s, dict)]
+    analog = [n for n in names if safe(n) and "analog" in n.lower()]
+    if analog:
+        return analog[0]
+
+    # O default só vale se não for o bus virtual usado durante a hospedagem.
+    try:
+        default = output("pactl", "get-default-sink").strip()
+    except (OSError, subprocess.SubprocessError):
+        default = ""
+    if safe(default):
+        return default
+
+    # Último recurso: LOWLAT_SINK da config, desde que não seja o bus virtual.
+    if safe(config.get("LOWLAT_SINK")):
+        return config["LOWLAT_SINK"]
+    return None
+
+
+def ensure_approval_wav():
+    """Bip de dois tons gerado localmente (880/1175 Hz, ~0,12 s cada)."""
+    path = os.path.join(os.path.expanduser("~"), ".cache", "lowlat", "approval.wav")
+    if os.path.exists(path):
+        return path
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        rate, duration = 44100, 0.12
+        frames = []
+        for freq in (880, 1175):
+            count = int(rate * duration)
+            for i in range(count):
+                envelope = min(1.0, i / 200.0, (count - i) / 300.0)
+                sample = math.sin(2 * math.pi * freq * i / rate) * envelope
+                frames.append(struct.pack("<h", int(sample * 12000)))
+        with wave.open(path, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(rate)
+            wav.writeframes(b"".join(frames))
+        return path
+    except (OSError, wave.Error):
+        return None
 
 
 class App(Gtk.Application):
@@ -216,6 +327,36 @@ class App(Gtk.Application):
         self.request({"config": {"video": [{"encoderMaxBitrate": mbps}]}})
         self.tell(f"Bitrate solicitado: {mbps} Mbps.")
 
+    def alert_approval(self, ident, label):
+        """Notificação na área de trabalho + som no sink físico (nunca no bus)."""
+        write_approval_file(ident, label)
+        try:
+            note = Gio.Notification()
+            note.set_title("lowlat — pedido de conexão")
+            note.set_body(f"{label} quer se conectar")
+            note.set_priority(Gio.NotificationPriority.HIGH)
+            self.send_notification("lowlat-approval", note)
+        except Exception:
+            pass  # sem portal de notificações o painel continua funcionando
+
+        wav = ensure_approval_wav()
+        sink = local_sink()
+        try:
+            if sink and shutil.which("pw-play"):
+                cmd = ["pw-play", f"--target={sink}", wav]
+            elif sink and shutil.which("paplay"):
+                cmd = ["paplay", f"--device={sink}", wav]
+            elif shutil.which("canberra-gtk-play"):
+                cmd = ["canberra-gtk-play", "-f", wav]
+            else:
+                return
+            if wav:
+                subprocess.Popen(
+                    cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                )
+        except OSError:
+            pass
+
     def decide(self, allow):
         req = (self.state.get("approval") or {}) if self.online else {}
         ident = req.get("id")
@@ -223,6 +364,7 @@ class App(Gtk.Application):
             self.tell("Não há pedido pendente.")
             return
         self.request({"approval": {"id": ident, "allow": bool(allow)}})
+        clear_approval_file()
         self.tell("Resposta enviada ao host.")
         self.approval_seen = ident
 
@@ -542,14 +684,17 @@ class App(Gtk.Application):
             self.approval_box.show_all()
             if req.get("id") != self.approval_seen:
                 self.approval_seen = req.get("id")
+                label = req.get("label", "alguém")
                 self.approval_label.set_text(
-                    f"{req.get('label', 'alguém')} quer se conectar ao seu desktop."
+                    f"{label} quer se conectar ao seu desktop."
                 )
                 self.window.show_all()
                 self.window.present()
+                self.alert_approval(req["id"], label)
         else:
             self.approval_box.hide()
             self.approval_seen = None
+            clear_approval_file()
 
 
 if __name__ == "__main__":
