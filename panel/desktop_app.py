@@ -340,6 +340,8 @@ class App(Gtk.Application):
             pass  # sem portal de notificações o painel continua funcionando
 
         wav = ensure_approval_wav()
+        if not wav:
+            return
         sink = local_sink()
         try:
             if sink and shutil.which("pw-play"):
@@ -350,10 +352,9 @@ class App(Gtk.Application):
                 cmd = ["canberra-gtk-play", "-f", wav]
             else:
                 return
-            if wav:
-                subprocess.Popen(
-                    cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                )
+            subprocess.Popen(
+                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
         except OSError:
             pass
 
