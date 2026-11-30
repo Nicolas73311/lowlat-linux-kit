@@ -157,6 +157,8 @@ class App(Gtk.Application):
 
         self.hold()
         self.window = Gtk.ApplicationWindow(application=self, title="lowlat — controle")
+        if hasattr(self.window, "set_focus_on_map"):
+            self.window.set_focus_on_map(False)
         self.window.set_default_size(520, 600)
         self.window.connect("delete-event", lambda w, e: (w.hide() or True))
 
@@ -690,7 +692,6 @@ class App(Gtk.Application):
                     f"{label} quer se conectar ao seu desktop."
                 )
                 self.window.show_all()
-                self.window.present()
                 self.alert_approval(req["id"], label)
         else:
             self.approval_box.hide()
