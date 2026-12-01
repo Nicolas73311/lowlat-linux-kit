@@ -8,7 +8,6 @@ KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="https://github.com/chopin014/lowlat-desktop.git"
 PIN="d2f0f43ff67df1b3a8a49f5c0118868403f27ef5"
 DATA="$HOME/.local/share/lowlat"
-PANEL_DIR="$HOME/.local/share/lowlat-panel"
 SRC="$DATA/src/lowlat-desktop"
 BIN="$HOME/.local/bin"
 CFG="$HOME/.config/lowlat"
@@ -401,11 +400,11 @@ PY
 
 install_panel() {
     info "Instalando painel GTK..."
-    mkdir -p "$PANEL_DIR" "$UNITS" "$DESKTOP" "$BIN"
-    cp "$KIT"/panel/*.py "$PANEL_DIR/"
+    mkdir -p "$DATA/panel" "$UNITS" "$DESKTOP" "$BIN"
+    cp "$KIT"/panel/*.py "$DATA/panel/"
     cat > "$BIN/lowlat-panel" <<EOF
 #!/bin/sh
-exec python3 "\$HOME/.local/share/lowlat-panel/desktop_app.py" "\$@"
+exec python3 "\$HOME/.local/share/lowlat/panel/desktop_app.py" "\$@"
 EOF
     chmod 755 "$BIN/lowlat-panel"
     install -m 755 "$KIT/bin/lowlat-approve" "$BIN/lowlat-approve"
@@ -439,7 +438,7 @@ uninstall_kit() {
     rm -f "$UNITS/lowlat-audio-session.service" "$UNITS/lowlat-audio-routing.service" \
           "$UNITS/lowlat-panel.service" "$UNITS/lowlat-tray.service.d/override.conf"
     rmdir "$UNITS/lowlat-tray.service.d" 2>/dev/null || true
-    rm -rf "$DATA/audio" "$PANEL_DIR"
+    rm -rf "$DATA/audio" "$DATA/panel"
     rm -f "$CFG/audio.env"
     systemctl --user daemon-reload
     info "Fonte e binário do lowlat NÃO foram removidos. Use: pkexec sh $SRC/packaging/install.sh --uninstall"
