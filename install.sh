@@ -222,10 +222,12 @@ install_deps() {
 
 write_env_args() {
     local args="$1"
-    local script='import re,sys;p="/etc/lowlat/lowlatd.env";s=open(p).read();a=sys.argv[1];'
+    local script='import os,re,sys;p="/etc/lowlat/lowlatd.env";s=open(p).read();a=sys.argv[1];'
     script+='assert re.fullmatch(r"[A-Za-z0-9_./*:+=-]+( [A-Za-z0-9_./*:+=-]+)*",a),"invalid args";'
     script+='s=re.sub(r"(?m)^LOWLATD_ARGS=.*$","LOWLATD_ARGS="+a,s,count=1);'
-    script+='open(p,"w").write(s)'
+    # Gravação atômica: um corte no meio de open(p,"w") deixaria o arquivo (com
+    # o token de login) truncado. Escreve no .new, ajusta o modo e troca.
+    script+='n=p+".new";open(n,"w").write(s);os.chmod(n,0o640);os.replace(n,p)'
     pkexec python3 -c "$script" "$args"
 }
 
@@ -379,6 +381,10 @@ PY
         local_apps="$(sed -n 's/^LOWLAT_LOCAL_APPS=//p' "$CFG/audio.env" | head -1)"
         [ -n "$local_apps" ] || local_apps="discord"
     fi
+    # Preserva a configuração anterior antes de sobrescrever (sink/local apps).
+    if [ -f "$CFG/audio.env" ]; then
+        cp -f "$CFG/audio.env" "$CFG/audio.env.bak"
+    fi
     if [ -n "$physical" ]; then
         printf 'LOWLAT_SINK=LowlatSink\nLOWLAT_HARDWARE=%s\nLOWLAT_LOCAL_APPS=%s\n' \
             "$physical" "$local_apps" > "$CFG/audio.env"
@@ -394,7 +400,7 @@ PY
     fi
     install -m 644 "$KIT/units/lowlat-audio-session.service" "$UNITS/"
     install -m 644 "$KIT/units/lowlat-audio-routing.service" "$UNITS/"
-    systemctl --user daemon-reload
+    systemctl --user daemon-reload || warn "falha ao recarregar o systemd --user (áudio)."
     info "Áudio instalado (as units iniciam com a hospedagem, não no boot)."
 }
 
@@ -421,17 +427,21 @@ EOF
     install -m 644 "$KIT/units/lowlat-panel.service" "$UNITS/"
     mkdir -p "$UNITS/lowlat-tray.service.d"
     install -m 644 "$KIT/units/lowlat-tray-approval.conf" "$UNITS/lowlat-tray.service.d/override.conf"
-    systemctl --user daemon-reload
-    systemctl --user enable lowlat-panel.service
-    systemctl --user restart lowlat-panel.service
-    systemctl --user enable lowlat-session.service || true
-    systemctl --user restart lowlat-tray.service 2>/dev/null || true
+    systemctl --user daemon-reload || warn "falha ao recarregar o systemd --user (painel)."
+    systemctl --user enable lowlat-panel.service || warn "falha ao habilitar lowlat-panel.service."
+    systemctl --user restart lowlat-panel.service || warn "falha ao reiniciar lowlat-panel.service."
+    systemctl --user enable lowlat-session.service || warn "falha ao habilitar lowlat-session.service."
+    systemctl --user restart lowlat-tray.service 2>/dev/null || warn "falha ao reiniciar lowlat-tray.service."
     info "Painel disponível: lowlat-panel (também no launcher)."
+    info "Estado: lowlat-panel.service=$(systemctl --user is-active lowlat-panel.service 2>/dev/null || true) lowlat-session.service=$(systemctl --user is-active lowlat-session.service 2>/dev/null || true)"
 }
 
 uninstall_kit() {
     info "Removendo arquivos do kit..."
     systemctl --user disable --now lowlat-panel.service >/dev/null 2>&1 || true
+    # install_panel habilita lowlat-session.service; desabilitar aqui para não
+    # deixar a unit órfã apontando para arquivos que o uninstall remove.
+    systemctl --user disable --now lowlat-session.service >/dev/null 2>&1 || true
     systemctl --user stop lowlat-audio-session.service lowlat-audio-routing.service >/dev/null 2>&1 || true
     rm -f "$BIN/lowlat-panel" "$BIN/lowlat-approve" "$BIN/lowlat-audio" "$BIN/lowlat-launch"
     rm -f "$DESKTOP/lowlat-panel.desktop"
