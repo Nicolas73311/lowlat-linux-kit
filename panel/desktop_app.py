@@ -19,7 +19,8 @@ import wave
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk, GLib, Gio
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gtk, GLib, Gio, Gdk
 
 from host_channel import Channel
 
@@ -186,6 +187,7 @@ class App(Gtk.Application):
         self.rows = {}
         self.signature = None
         self.approval_seen = None
+        self.link = ""
         self.background = "--background" in sys.argv
         self.toast_timer = None
         self.connect("activate", self.activate_ui)
@@ -388,6 +390,17 @@ class App(Gtk.Application):
         self.section(summary_card, "ESTADO DO STREAM")
         self.summary = self.label(summary_card, "")
 
+        share_card = self.card(box)
+        self.section(share_card, "COMPARTILHAR")
+        share_row = Gtk.Box(spacing=8)
+        self.share_button = self.button(share_row, "Ativar", self.toggle_share, cls="primary")
+        self.rotate_button = self.button(share_row, "Rotacionar link", self.rotate_share)
+        share_card.pack_start(share_row, False, False, 0)
+        self.share_link = Gtk.Label(label="", xalign=0, wrap=True, selectable=True)
+        share_card.pack_start(self.share_link, False, False, 0)
+        self.share_copy = self.button(share_card, "Copiar link", self.copy_share_link)
+        self.share_note = self.label(share_card, "", "muted")
+
         actions = self.card(box)
         self.section(actions, "OUTRAS AÇÕES")
         self.button(actions, "Abrir cliente Parsec", self.open_parsec)
@@ -494,6 +507,69 @@ class App(Gtk.Application):
             self.tell("Cliente Parsec aberto no Xwayland.")
         else:
             self.tell("Cliente Parsec não encontrado.")
+
+    # ---------- compartilhar link ----------
+    def share_state(self):
+        share = self.state.get("share") if isinstance(self.state, dict) else None
+        return share if isinstance(share, dict) else None
+
+    def toggle_share(self):
+        share = self.share_state()
+        enabled = bool(share.get("enabled")) if share is not None else False
+        self.request({"share": not enabled})
+        self.tell(
+            "Compartilhamento ligado; o link aparece em instantes."
+            if not enabled
+            else "Compartilhamento desligado; convidados precisam ser amigos."
+        )
+
+    def rotate_share(self):
+        self.request({"share": "rotate"})
+        self.tell("Novo link solicitado; o anterior deixa de valer.")
+
+    def copy_share_link(self):
+        link = getattr(self, "link", "")
+        if not link:
+            self.tell("Nenhum link para copiar.")
+            return
+        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(link, -1)
+        self.tell("Link copiado.")
+
+    def render_share(self, online, state):
+        """Atualiza o card sem reconstruir a janela; tolera a chave ausente."""
+        share = state.get("share") if isinstance(state, dict) else None
+        if not isinstance(share, dict):
+            self.link = ""
+            self.share_button.set_label("Ativar")
+            self.share_button.set_sensitive(False)
+            self.rotate_button.set_sensitive(False)
+            self.share_link.set_text("")
+            self.share_link.hide()
+            self.share_copy.set_sensitive(False)
+            self.share_note.set_text(
+                "Host sem suporte a link; atualize o daemon"
+                if online else "Inicie o host para compartilhar um link."
+            )
+            return
+        enabled = bool(share.get("enabled"))
+        link = share.get("link") if isinstance(share.get("link"), str) else ""
+        self.link = link
+        self.share_button.set_sensitive(True)
+        self.rotate_button.set_sensitive(True)
+        self.share_button.set_label("Desativar" if enabled else "Ativar")
+        if enabled and link:
+            self.share_link.set_text(link)
+            self.share_link.show()
+            self.share_copy.set_sensitive(True)
+            self.share_note.set_text("Quem tiver o link entra; rotacione para invalidar o anterior.")
+        else:
+            self.share_link.set_text("")
+            self.share_link.hide()
+            self.share_copy.set_sensitive(False)
+            self.share_note.set_text(
+                "Compartilhamento desligado — convidados precisam ser amigos"
+                if not enabled else "Ligado, mas o host ainda não forneceu um link."
+            )
 
     # ---------- pagina de configuracoes ----------
     def settings_page(self):
@@ -852,6 +928,8 @@ class App(Gtk.Application):
                 style.add_class("primary")
             else:
                 style.remove_class("primary")
+
+        self.render_share(online, state)
 
         # O estado chega ~20x/s por causa das latencias: reconstruir widgets
         # a cada frame piscaria a lista. So troca a estrutura quando ela muda.
