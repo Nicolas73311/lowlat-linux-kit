@@ -257,12 +257,12 @@ class App(Gtk.Application):
         titlebox.pack_start(self.status_pill, False, False, 0)
         header.set_custom_title(titlebox)
 
-        refresh = Gtk.Button.new_from_icon_name("view-refresh-symbolic", Gtk.IconSize.BUTTON)
+        refresh = Gtk.Button(label="↻")
         refresh.set_tooltip_text("Atualizar estado")
         refresh.connect("clicked", lambda *_: self.refresh())
         header.pack_end(refresh)
 
-        quit_button = Gtk.Button.new_from_icon_name("application-exit-symbolic", Gtk.IconSize.BUTTON)
+        quit_button = Gtk.Button(label="✕")
         quit_button.set_tooltip_text("Encerrar o host e o painel")
         quit_button.connect("clicked", lambda *_: self.quit_all())
         header.pack_end(quit_button)
@@ -294,11 +294,6 @@ class App(Gtk.Application):
 
     def button(self, box, text, fn, cls=None, icon=None):
         b = Gtk.Button(label=text) if text else Gtk.Button()
-        if icon:
-            b.set_image(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON))
-            b.set_always_show_image(True)
-            if text:
-                b.set_label(text)
         b.connect("clicked", lambda *_: fn())
         if cls:
             b.get_style_context().add_class(cls)
@@ -694,7 +689,7 @@ class App(Gtk.Application):
         self.guests = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.guests_box.pack_start(self.guests, False, False, 0)
         self.empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=40)
-        icon = Gtk.Image.new_from_icon_name("video-display-symbolic", Gtk.IconSize.DIALOG)
+        icon = Gtk.Label(label="▣")
         icon.get_style_context().add_class("empty-icon")
         self.empty.pack_start(icon, False, False, 0)
         title = Gtk.Label(label="Nenhum convidado")
@@ -738,7 +733,7 @@ class App(Gtk.Application):
         pill.get_style_context().add_class("pill")
         pill.get_style_context().add_class("pill-on" if guest.get("connected") else "pill-warn")
         head.pack_start(pill, False, False, 0)
-        kick = Gtk.Button.new_from_icon_name("network-offline-symbolic", Gtk.IconSize.BUTTON)
+        kick = Gtk.Button(label="✕")
         kick.set_tooltip_text("Desconectar convidado")
         kick.get_style_context().add_class("danger")
         kick.connect("clicked", lambda *_: self.request({"kick": ident}))
