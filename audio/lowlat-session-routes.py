@@ -51,7 +51,10 @@ def links(up):
     if shutil.which("pw-link"):
         for channel in ("FL", "FR"):
             args = (f"{BUS}:monitor_{channel}", f"{HARDWARE}:playback_{channel}")
-            subprocess.run(["pw-link", "-d" if up else "-u", *args], capture_output=True)
+            # `-u` não existe em pw-link: para desfazer o link a flag é -d
+            # (--disconnect). A conexão (up) segue sem flag; desconectar antes
+            # garante que subir duas vezes não duplica o link.
+            subprocess.run(["pw-link", "-d", *args], capture_output=True)
             if up:
                 subprocess.run(["pw-link", *args], capture_output=True)
         return

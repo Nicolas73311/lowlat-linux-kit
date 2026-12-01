@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Mantém o bus do lowlat ligado ao sink físico após reconexões/restarts."""
 import json
+import shutil
 import subprocess
 import time
 
@@ -23,6 +24,30 @@ def listing(kind):
     return json.loads(pactl("-f", "json", "list", kind))
 
 
+def already_linked():
+    """True se pw-link já liga o monitor do bus ao playback do sink físico.
+
+    Nesse caso o module-loopback seria um segundo caminho para o mesmo áudio
+    (volume/eco dobrados). Só tratamos pw-link, que é o caminho do PipeWire
+    usado quando ele existe.
+    """
+    if not shutil.which("pw-link"):
+        return False
+    try:
+        output = subprocess.check_output(["pw-link", "-l"], text=True,
+                                         stderr=subprocess.PIPE, timeout=5)
+    except (subprocess.SubprocessError, OSError):
+        return False
+    lines = output.splitlines()
+    for index, line in enumerate(lines):
+        if line != f"{BUS}:monitor_FL":
+            continue
+        following = lines[index + 1] if index + 1 < len(lines) else ""
+        if "->" in following and f"{HARDWARE}:playback_FL" in following:
+            return True
+    return False
+
+
 def reconcile():
     sinks = {s["name"]: s["index"] for s in listing("sinks")}
     if BUS not in sinks:
@@ -33,7 +58,7 @@ def reconcile():
     if not HARDWARE or HARDWARE not in sinks:
         return
     modules = listing("modules")
-    if not any(m["name"] == "module-loopback"
+    if not already_linked() and not any(m["name"] == "module-loopback"
                and f"source={BUS}.monitor" in m.get("argument", "")
                and ("sink=" + HARDWARE) in m.get("argument", "") for m in modules):
         pactl("load-module", "module-loopback", f"source={BUS}.monitor",

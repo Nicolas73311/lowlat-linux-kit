@@ -6,7 +6,10 @@ AUDIO="$HOME/.local/bin/lowlat-audio"
 REAL=/usr/bin/lowlat-launch
 
 case "${1:-}" in
-    --check)
+    # Inspeção/informação do launcher real: nunca toca no áudio. Sem isto,
+    # `lowlat-launch --help` (que só imprime o usage e sai 0) deixava o desktop
+    # mudo, com o LowlatSink como default e sem ninguém capturando o monitor.
+    -h|--help|--version|--check)
         exec "$REAL" "$@"
         ;;
     --quit|--stop)
@@ -16,12 +19,18 @@ case "${1:-}" in
         "$AUDIO" stop >/dev/null 2>&1 || true
         exit "$rc"
         ;;
-    *)
+    "")
+        # Caminho de hospedagem: sem argumentos o launcher real sobe o host.
         "$AUDIO" start >/dev/null 2>&1 || true
         "$REAL" "$@"
         rc=$?
         # Um start que falhou não pode deixar o desktop com o default no sink nulo.
         [ "$rc" -eq 0 ] || "$AUDIO" stop >/dev/null 2>&1 || true
         exit "$rc"
+        ;;
+    *)
+        # Qualquer outro argumento é inválido para o launcher real; repassa sem
+        # iniciar o áudio para não mutar o desktop por causa de um typo.
+        exec "$REAL" "$@"
         ;;
 esac
