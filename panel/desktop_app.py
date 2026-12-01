@@ -91,7 +91,11 @@ def write_approval_file(ident, label):
 
 def local_sink():
     """Sink físico local para o alerta — nunca o LowlatSink virtual."""
-    env_file = os.path.join(os.path.expanduser("~"), ".config", "lowlat", "audio.env")
+    # Mesma resolução de audio/config.py: XDG_CONFIG_HOME tem precedência.
+    config_home = os.environ.get(
+        "XDG_CONFIG_HOME", os.path.join(os.path.expanduser("~"), ".config")
+    )
+    env_file = os.path.join(config_home, "lowlat", "audio.env")
     config = {}
     try:
         with open(env_file) as fh:
@@ -434,7 +438,12 @@ class App(Gtk.Application):
         self.tell(f"Bitrate solicitado: {mbps} Mbps.")
 
     def alert_approval(self, ident, label):
-        """Notificação na área de trabalho + som no sink físico (nunca no bus)."""
+        """Notificação na área de trabalho + som no sink físico (nunca no bus).
+
+        Roda na thread da UI: aqui só se escreve o arquivo e se envia a
+        notificação. O som (pactl síncrono de até 5s) vai para uma thread
+        daemon, pois nenhuma dessas chamadas pode travar o loop GTK.
+        """
         write_approval_file(ident, label)
         try:
             note = Gio.Notification()
@@ -445,6 +454,10 @@ class App(Gtk.Application):
         except Exception:
             pass  # sem portal de notificações o painel continua funcionando
 
+        threading.Thread(target=self.play_approval_sound, daemon=True).start()
+
+    def play_approval_sound(self):
+        """Bip no sink físico — sem tocar em widgets GTK nesta thread."""
         wav = ensure_approval_wav()
         if not wav:
             return
@@ -627,43 +640,62 @@ class App(Gtk.Application):
         dialog.destroy()
         if answer != Gtk.ResponseType.OK:
             return
-        threading.Thread(target=self.write_startup, daemon=True).start()
+        # GTK3 não é thread-safe: lê todos os widgets aqui (main thread) e
+        # passa um snapshot imutável para a thread que escreve/reinicia.
+        snapshot = {
+            "hevc": self.boot_hevc.get_active(),
+            "mute": self.boot_mute.get_active(),
+            "guests": int(self.boot_guests.get_value()),
+            "quality": self.boot_quality.get_active_id() or "latency",
+            "persist": self.boot_persist.get_active(),
+            "bitrate": int(self.live_bitrate.get_value()),
+            "fps": int(self.live_fps.get_value()),
+            "convert": self.boot_convert.get_active_id(),
+            "encoder": self.boot_encoder.get_active_id(),
+            "full": self.boot_full.get_active(),
+            "audio": self.boot_audio.get_text().strip(),
+        }
+        threading.Thread(
+            target=self.write_startup, args=(snapshot,), daemon=True
+        ).start()
         self.tell("Salvando configuração (pode pedir autenticação)...")
 
-    def write_startup(self):
+    def write_startup(self, snapshot):
         args = ["--require-tray"]
-        if not self.boot_hevc.get_active():
+        if not snapshot["hevc"]:
             args.append("--no-hevc")
-        if self.boot_mute.get_active():
+        if snapshot["mute"]:
             args.append("--no-host-mute")
         args += [
-            "--max-guests", str(int(self.boot_guests.get_value())),
-            "--quality", self.boot_quality.get_active_id() or "latency",
+            "--max-guests", str(snapshot["guests"]),
+            "--quality", snapshot["quality"],
         ]
-        if self.boot_persist.get_active():
+        if snapshot["persist"]:
             args += [
-                "--bitrate", str(int(self.live_bitrate.get_value())),
-                "--fps", str(int(self.live_fps.get_value())),
+                "--bitrate", str(snapshot["bitrate"]),
+                "--fps", str(snapshot["fps"]),
             ]
-        convert = self.boot_convert.get_active_id()
-        encoder = self.boot_encoder.get_active_id()
+        convert = snapshot["convert"]
+        encoder = snapshot["encoder"]
         if convert and convert != "auto":
             args += ["--convert", convert]
         if encoder and encoder != "auto":
             args += ["--encoder", encoder]
-        if self.boot_full.get_active():
+        if snapshot["full"]:
             args.append("--full-fps")
-        device = self.boot_audio.get_text().strip()
+        device = snapshot["audio"]
         if device:
             args += ["--audio-device", device]
         text = " ".join(args)
 
         # Somente esta linha é trocada: a sessão Parsec e o PULSE_SERVER ficam.
+        # Gravação atômica: escreve em .new (0600) e renomeia, para nunca
+        # deixar o env truncado se o processo morrer no meio.
         script = (
-            "import re,sys;p='/etc/lowlat/lowlatd.env';s=open(p).read();a=sys.argv[1];"
+            "import os,re,sys;p='/etc/lowlat/lowlatd.env';s=open(p).read();a=sys.argv[1];"
             "assert re.fullmatch(r'[A-Za-z0-9_./*:+=-]+( [A-Za-z0-9_./*:+=-]+)*',a),'invalid args';"
             "s=re.sub(r'(?m)^LOWLATD_ARGS=.*$','LOWLATD_ARGS='+a,s,count=1);"
-            "open(p,'w').write(s)"
+            "t=p+'.new';open(t,'w').write(s);os.chmod(t,0o600);os.replace(t,p)"
         )
         try:
             done = subprocess.run(
@@ -733,11 +765,6 @@ class App(Gtk.Application):
         pill.get_style_context().add_class("pill")
         pill.get_style_context().add_class("pill-on" if guest.get("connected") else "pill-warn")
         head.pack_start(pill, False, False, 0)
-        kick = Gtk.Button(label="✕")
-        kick.set_tooltip_text("Desconectar convidado")
-        kick.get_style_context().add_class("danger")
-        kick.connect("clicked", lambda *_: self.request({"kick": ident}))
-        head.pack_end(kick, False, False, 0)
         card.pack_start(head, False, False, 0)
 
         self.section(card, "PERMISSÕES")
@@ -867,8 +894,11 @@ class App(Gtk.Application):
                 self.alert_approval(req["id"], label)
         else:
             self.approval_box.hide()
+            # clear_approval_file() faz I/O e este render roda ~20x/s: só
+            # apaga o arquivo quando havia um pedido visível (transição).
+            if self.approval_seen is not None:
+                clear_approval_file()
             self.approval_seen = None
-            clear_approval_file()
 
 
 if __name__ == "__main__":
