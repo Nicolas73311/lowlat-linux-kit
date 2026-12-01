@@ -8,7 +8,6 @@ convidados, permissoes, aprovacao e latencias. Nao substitui o icone da bandeja.
 import json
 import math
 import os
-import re
 import shutil
 import struct
 import subprocess
@@ -25,7 +24,45 @@ from gi.repository import Gtk, GLib, Gio
 from host_channel import Channel
 
 DEVICES = (("gamepad", 0), ("keyboard", 1), ("mouse", 2))
+DEVICE_NAMES = {"gamepad": "Gamepad", "keyboard": "Teclado", "mouse": "Mouse"}
 BITRATES = (5, 10, 20, 50)
+
+CSS = b"""
+window { background: #141418; color: #ececf1; }
+headerbar { background: #1a1a20; border-bottom: 1px solid #292932; box-shadow: none; min-height: 46px; }
+headerbar button { background: transparent; border: none; padding: 6px; }
+headerbar button:hover { background: #26262f; }
+.app-title { font-size: 16px; font-weight: 800; }
+.muted { color: #93939f; font-size: 12px; }
+.h2 { font-size: 11px; font-weight: 700; color: #8b8b98; }
+.card { background: #1d1d24; border: 1px solid #2a2a34; border-radius: 14px; padding: 16px; }
+.approval { background: #2a2314; border: 1px solid #6b5420; border-radius: 14px; padding: 16px; }
+.approval-title { font-weight: 700; font-size: 14px; }
+.pill { border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 700; }
+.pill-on { background: #16351f; color: #6ee7a0; }
+.pill-off { background: #26262f; color: #9aa4b2; }
+.pill-warn { background: #3a2f14; color: #f5c451; }
+.pill-live { background: #2b2145; color: #c4a7ff; }
+button { background: #26262f; color: #e8e8ee; border: 1px solid #34343f; box-shadow: none; padding: 7px 14px; border-radius: 9px; font-weight: 600; }
+button:hover { background: #2f2f3a; }
+button:active { background: #383844; }
+button.primary { background: #8b5cf6; border-color: #8b5cf6; color: #ffffff; }
+button.primary:hover { background: #9a72f7; }
+button.danger { background: transparent; border-color: #433033; color: #f09a9a; }
+button.danger:hover { background: #33232a; }
+button.toggle { border-radius: 9px; }
+button.toggle:checked { background: #8b5cf6; border-color: #8b5cf6; color: #ffffff; }
+.linked button { border-radius: 0; }
+.linked button:first-child { border-radius: 9px 0 0 9px; }
+.linked button:last-child { border-radius: 0 9px 9px 0; }
+.metric { background: #17171d; border-radius: 10px; padding: 8px 10px; }
+.metric-value { font-weight: 700; font-size: 15px; }
+.metric-label { color: #8b8b98; font-size: 11px; }
+.toast { background: #2a2a34; border: 1px solid #34343f; border-radius: 10px; padding: 10px 14px; }
+.empty-icon { font-size: 34px; color: #4a4a58; }
+switch { background: #26262f; }
+entry, spinbutton, combobox button { background: #17171d; border: 1px solid #34343f; border-radius: 8px; color: #ececf1; }
+"""
 
 
 def approval_path():
@@ -146,6 +183,7 @@ class App(Gtk.Application):
         self.signature = None
         self.approval_seen = None
         self.background = "--background" in sys.argv
+        self.toast_timer = None
         self.connect("activate", self.activate_ui)
 
     # ---------- construcao ----------
@@ -159,83 +197,133 @@ class App(Gtk.Application):
         self.window = Gtk.ApplicationWindow(application=self, title="lowlat — controle")
         if hasattr(self.window, "set_focus_on_map"):
             self.window.set_focus_on_map(False)
-        self.window.set_default_size(520, 600)
+        self.window.set_default_size(560, 700)
+        self.window.set_size_request(460, 520)
         self.window.connect("delete-event", lambda w, e: (w.hide() or True))
 
         css = Gtk.CssProvider()
-        css.load_from_data(
-            b"window { background: #17171a; color: #f2f2f5; } "
-            b".nav { background: #202024; padding: 10px 14px; } "
-            b".title { font-size: 19px; font-weight: bold; } "
-            b".subtitle { color: #9a9aa2; } "
-            b".card { background: #2a2a30; border-radius: 10px; padding: 14px; } "
-            b".approval { background: #4a3320; border-radius: 10px; padding: 14px; } "
-            b"button { background: #303036; color: #e6e6ea; border: none; "
-            b"box-shadow: none; padding: 7px 12px; border-radius: 6px; } "
-            b"button.primary { background: #a040ff; color: white; } "
-            b"button:checked { background: #a040ff; color: white; } "
-            b"label { font-size: 13px; }"
-        )
+        css.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_screen(
             self.window.get_screen(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
         )
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.window.add(outer)
+        self.window.set_titlebar(self.build_header())
 
-        top = Gtk.Box(spacing=8)
-        top.get_style_context().add_class("nav")
-        title = Gtk.Label(label="lowlat")
-        title.get_style_context().add_class("title")
-        top.pack_start(title, True, True, 0)
-        self.button(top, "↻", self.refresh)
-        self.button(top, "✕", self.quit_all)
-        outer.pack_start(top, False, False, 0)
-
-        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        self.stack = Gtk.Stack(
+            transition_type=Gtk.StackTransitionType.CROSSFADE,
+            transition_duration=140,
+        )
         outer.pack_start(self.stack, True, True, 0)
-
-        bottom = Gtk.Box(homogeneous=True, spacing=10)
-        bottom.get_style_context().add_class("nav")
-        self.button(bottom, "▣  Host", lambda: self.stack.set_visible_child_name("host"))
-        self.button(bottom, "♙  Convidados", lambda: self.stack.set_visible_child_name("guests"))
-        self.button(bottom, "⚙  Config", lambda: self.stack.set_visible_child_name("settings"))
-        outer.pack_end(bottom, False, False, 0)
-
-        self.message = Gtk.Label(xalign=0, margin=8, wrap=True)
-        outer.pack_end(self.message, False, False, 0)
 
         self.host_page()
         self.guests_page()
         self.settings_page()
+
+        nav = Gtk.Box(spacing=0, margin_top=10, margin_bottom=12)
+        nav.set_halign(Gtk.Align.CENTER)
+        switcher = Gtk.StackSwitcher()
+        switcher.set_stack(self.stack)
+        switcher.get_style_context().add_class("linked")
+        nav.pack_start(switcher, False, False, 0)
+        outer.pack_end(nav, False, False, 0)
+
+        self.message = Gtk.Label(xalign=0, wrap=True)
+        toast_box = Gtk.Box()
+        toast_box.get_style_context().add_class("toast")
+        toast_box.pack_start(self.message, True, True, 0)
+        self.toast = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_UP)
+        self.toast.add(toast_box)
+        holder = Gtk.Box(margin_start=16, margin_end=16)
+        holder.pack_start(self.toast, True, True, 0)
+        outer.pack_end(holder, False, False, 0)
 
         self.channel = Channel(lambda online, state: GLib.idle_add(self.render, online, state))
         if not self.background:
             self.window.show_all()
         self.background = False
 
+    def build_header(self):
+        header = Gtk.HeaderBar()
+        header.set_show_close_button(True)
+        titlebox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        title = Gtk.Label(label="lowlat")
+        title.get_style_context().add_class("app-title")
+        titlebox.pack_start(title, False, False, 0)
+        self.status_pill = Gtk.Label(label="off")
+        self.status_pill.get_style_context().add_class("pill")
+        self.status_pill.get_style_context().add_class("pill-off")
+        titlebox.pack_start(self.status_pill, False, False, 0)
+        header.set_custom_title(titlebox)
+
+        refresh = Gtk.Button.new_from_icon_name("view-refresh-symbolic", Gtk.IconSize.BUTTON)
+        refresh.set_tooltip_text("Atualizar estado")
+        refresh.connect("clicked", lambda *_: self.refresh())
+        header.pack_end(refresh)
+
+        quit_button = Gtk.Button.new_from_icon_name("application-exit-symbolic", Gtk.IconSize.BUTTON)
+        quit_button.set_tooltip_text("Encerrar o host e o painel")
+        quit_button.connect("clicked", lambda *_: self.quit_all())
+        header.pack_end(quit_button)
+        return header
+
     def page(self, name, key):
         scroll = Gtk.ScrolledWindow()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=18)
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        box.set_margin_start(20)
+        box.set_margin_end(20)
+        box.set_margin_top(18)
+        box.set_margin_bottom(18)
         scroll.add(box)
         self.stack.add_titled(scroll, key, name)
         return box
 
-    def button(self, box, text, fn):
-        b = Gtk.Button(label=text)
+    def card(self, parent, spacing=12, cls="card"):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=spacing)
+        box.get_style_context().add_class(cls)
+        parent.pack_start(box, False, False, 0)
+        return box
+
+    def section(self, parent, text):
+        lab = Gtk.Label(label=text, xalign=0)
+        lab.get_style_context().add_class("h2")
+        parent.pack_start(lab, False, False, 0)
+        return lab
+
+    def button(self, box, text, fn, cls=None, icon=None):
+        b = Gtk.Button(label=text) if text else Gtk.Button()
+        if icon:
+            b.set_image(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON))
+            b.set_always_show_image(True)
+            if text:
+                b.set_label(text)
         b.connect("clicked", lambda *_: fn())
+        if cls:
+            b.get_style_context().add_class(cls)
         box.pack_start(b, False, False, 0)
         return b
 
     def label(self, box, text, cls=None):
-        lab = Gtk.Label(label=text, xalign=0, wrap=True, selectable=True)
+        lab = Gtk.Label(label=text, xalign=0, wrap=True, selectable=False)
         if cls:
             lab.get_style_context().add_class(cls)
         box.pack_start(lab, False, False, 0)
         return lab
 
     def tell(self, text):
+        """Toast que some sozinho: não deixa a janela presa numa mensagem."""
         self.message.set_text(str(text))
+        self.toast.set_reveal_child(True)
+        if self.toast_timer is not None:
+            GLib.source_remove(self.toast_timer)
+        self.toast_timer = GLib.timeout_add_seconds(4, self.hide_toast)
+        return False
+
+    def hide_toast(self):
+        self.toast_timer = None
+        self.toast.set_reveal_child(False)
         return False
 
     def refresh(self):
@@ -255,39 +343,60 @@ class App(Gtk.Application):
     # ---------- pagina host ----------
     def host_page(self):
         box = self.page("Host", "host")
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        card.get_style_context().add_class("card")
-        box.pack_start(card, False, False, 0)
 
-        self.status = self.label(card, "Conectando ao host…", "title")
-        self.info = self.label(card, "", "subtitle")
-        self.action = self.button(card, "Iniciar host", self.toggle_host)
-        self.action.get_style_context().add_class("primary")
+        card = self.card(box)
+        head = Gtk.Box(spacing=10)
+        self.status = Gtk.Label(label="Conectando ao host...", xalign=0)
+        self.status.get_style_context().add_class("app-title")
+        head.pack_start(self.status, False, False, 0)
+        self.host_pill = Gtk.Label(label="—")
+        self.host_pill.get_style_context().add_class("pill")
+        self.host_pill.get_style_context().add_class("pill-off")
+        head.pack_end(self.host_pill, False, False, 0)
+        card.pack_start(head, False, False, 0)
 
-        self.label(card, "Bitrate máximo (Mbps)")
-        br = Gtk.Box(spacing=6)
+        self.info = self.label(card, "", "muted")
+        self.action = self.button(card, "Iniciar host", self.toggle_host, cls="primary")
+
+        self.section(card, "BITRATE MÁXIMO")
+        segmented = Gtk.Box(spacing=0)
+        segmented.get_style_context().add_class("linked")
         self.bitrate_buttons = {}
         for n in BITRATES:
-            b = Gtk.Button(label=str(n))
+            b = Gtk.Button(label=f"{n}")
+            b.set_tooltip_text(f"{n} Mbps")
             b.connect("clicked", lambda w, n=n: self.set_bitrate(n))
-            br.pack_start(b, False, False, 0)
+            segmented.pack_start(b, True, True, 0)
             self.bitrate_buttons[n] = b
-        card.pack_start(br, False, False, 0)
+        card.pack_start(segmented, False, False, 0)
+        self.label(card, "Aplicado ao vivo, sem reiniciar o host.", "muted")
 
         self.approval_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.approval_box.get_style_context().add_class("approval")
+        title = Gtk.Label(label="Pedido de conexão", xalign=0)
+        title.get_style_context().add_class("approval-title")
+        self.approval_box.pack_start(title, False, False, 0)
         self.approval_label = self.label(self.approval_box, "")
+        self.label(self.approval_box, "O pedido expira em 30 segundos sem resposta.", "muted")
         row = Gtk.Box(spacing=8)
-        self.button(row, "Permitir", lambda: self.decide(True))
-        self.button(row, "Recusar", lambda: self.decide(False))
+        self.button(row, "Permitir", lambda: self.decide(True), cls="primary")
+        self.button(row, "Recusar", lambda: self.decide(False), cls="danger")
         self.approval_box.pack_start(row, False, False, 0)
         self.approval_box.hide()
         box.pack_start(self.approval_box, False, False, 0)
 
-        self.summary = self.label(box, "")
-        self.label(box, "Outras ações")
-        self.button(box, "Abrir cliente Parsec (Xwayland)", self.open_parsec)
-        self.label(box, "O cliente é somente visualização; a aprovação e as permissões ficam aqui.", "subtitle")
+        summary_card = self.card(box)
+        self.section(summary_card, "ESTADO DO STREAM")
+        self.summary = self.label(summary_card, "")
+
+        actions = self.card(box)
+        self.section(actions, "OUTRAS AÇÕES")
+        self.button(actions, "Abrir cliente Parsec", self.open_parsec)
+        self.label(
+            actions,
+            "O cliente é somente visualização; a aprovação e as permissões ficam aqui.",
+            "muted",
+        )
 
     def toggle_host(self):
         if self.online:
@@ -299,12 +408,12 @@ class App(Gtk.Application):
                 self.tell(str(error))
         else:
             threading.Thread(target=self.start_host, daemon=True).start()
-            self.tell("Iniciando o host (pode pedir autenticação)…")
+            self.tell("Iniciando o host (pode pedir autenticação)...")
 
     def start_host(self):
         try:
             done = subprocess.run(
-                ["pkexec", "systemctl", "start", "lowlatd.service"],
+                ["/usr/bin/pkexec", "systemctl", "start", "lowlatd.service"],
                 capture_output=True, text=True, timeout=90,
             )
             if done.returncode:
@@ -372,9 +481,8 @@ class App(Gtk.Application):
         self.approval_seen = ident
 
     def open_parsec(self):
-        client = shutil.which("parsecd")
-        if client:
-            subprocess.Popen([client])
+        if os.path.exists("/usr/bin/parsecd"):
+            subprocess.Popen(["/usr/bin/parsecd"])
             self.tell("Cliente Parsec aberto no Xwayland.")
         else:
             self.tell("Cliente Parsec não encontrado.")
@@ -383,11 +491,9 @@ class App(Gtk.Application):
     def settings_page(self):
         box = self.page("Config", "settings")
 
-        self.label(box, "Ao vivo — sem reiniciar", "title")
-        live = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        live.get_style_context().add_class("card")
-        box.pack_start(live, False, False, 0)
-        grid = Gtk.Grid(column_spacing=14, row_spacing=8)
+        self.section(box, "AO VIVO — SEM REINICIAR")
+        live = self.card(box)
+        grid = Gtk.Grid(column_spacing=16, row_spacing=10)
         live.pack_start(grid, False, False, 0)
 
         grid.attach(Gtk.Label(label="Bitrate (Mbps)", xalign=0), 0, 0, 1, 1)
@@ -400,21 +506,24 @@ class App(Gtk.Application):
         self.live_fps.set_value(float(self.state.get("fps", 60) or 60))
         grid.attach(self.live_fps, 1, 1, 1, 1)
 
-        self.live_full = Gtk.CheckButton(label="Enviar frames repetidos (full FPS)")
+        self.live_full = Gtk.Switch()
         self.live_full.set_active(True)
-        live.pack_start(self.live_full, False, False, 0)
-        self.button(live, "Aplicar ao vivo", self.apply_live)
+        self.live_full.set_halign(Gtk.Align.START)
+        row = Gtk.Box(spacing=12)
+        row.pack_start(Gtk.Label(label="Enviar frames repetidos (full FPS)", xalign=0), True, True, 0)
+        row.pack_end(self.live_full, False, False, 0)
+        live.pack_start(row, False, False, 0)
+
+        self.button(live, "Aplicar ao vivo", self.apply_live, cls="primary")
         self.label(
             live,
             "FPS é limitado ao refresh do monitor; o host enquadra o valor pedido.",
-            "subtitle",
+            "muted",
         )
 
-        self.label(box, "Próxima inicialização — root + restart", "title")
-        boot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        boot.get_style_context().add_class("card")
-        box.pack_start(boot, False, False, 0)
-        grid = Gtk.Grid(column_spacing=14, row_spacing=8)
+        self.section(box, "PRÓXIMA INICIALIZAÇÃO — ROOT + RESTART")
+        boot = self.card(box)
+        grid = Gtk.Grid(column_spacing=16, row_spacing=10)
         boot.pack_start(grid, False, False, 0)
 
         specs = (
@@ -438,26 +547,31 @@ class App(Gtk.Application):
         self.boot_audio = Gtk.Entry(text="LowlatSink.monitor")
         grid.attach(self.boot_audio, 1, 4, 1, 1)
 
-        self.boot_hevc = Gtk.CheckButton(label="Permitir HEVC (H.265)")
-        boot.pack_start(self.boot_hevc, False, False, 0)
-        self.boot_mute = Gtk.CheckButton(label="Manter áudio local no host")
-        boot.pack_start(self.boot_mute, False, False, 0)
-        self.boot_full = Gtk.CheckButton(label="Full FPS ao iniciar")
-        boot.pack_start(self.boot_full, False, False, 0)
-        self.boot_persist = Gtk.CheckButton(
-            label="Salvar bitrate e FPS atuais como padrão (senão: 10 Mbps e refresh do monitor)"
+        self.boot_hevc = self.switch_row(boot, "Permitir HEVC (H.265)")
+        self.boot_mute = self.switch_row(boot, "Manter áudio local no host")
+        self.boot_full = self.switch_row(boot, "Full FPS ao iniciar")
+        self.boot_persist = self.switch_row(
+            boot, "Salvar bitrate e FPS atuais como padrão (senão: 10 Mbps e refresh do monitor)"
         )
-        boot.pack_start(self.boot_persist, False, False, 0)
 
-        self.button(boot, "Salvar e reiniciar host", self.save_startup)
+        self.button(boot, "Salvar e reiniciar host", self.save_startup, cls="primary")
         self.label(
             boot,
             "Ao vivo vale até o host reiniciar. Salvar desconecta convidados e pede autenticação. "
             "O host (não o cliente) não tem decoder: \"conversão de cor\" é o caminho GPU que "
             "alimenta o encoder; o decoder fica no cliente.",
-            "subtitle",
+            "muted",
         )
         self.fill_startup()
+
+    def switch_row(self, box, text):
+        row = Gtk.Box(spacing=12)
+        row.pack_start(Gtk.Label(label=text, xalign=0, wrap=True), True, True, 0)
+        switch = Gtk.Switch()
+        switch.set_halign(Gtk.Align.START)
+        row.pack_end(switch, False, False, 0)
+        box.pack_start(row, False, False, 0)
+        return switch
 
     def startup_args(self):
         """Flags reais do processo, sem root (cmdline é legível por qualquer uid)."""
@@ -519,7 +633,7 @@ class App(Gtk.Application):
         if answer != Gtk.ResponseType.OK:
             return
         threading.Thread(target=self.write_startup, daemon=True).start()
-        self.tell("Salvando configuração (pode pedir autenticação)…")
+        self.tell("Salvando configuração (pode pedir autenticação)...")
 
     def write_startup(self):
         args = ["--require-tray"]
@@ -558,7 +672,7 @@ class App(Gtk.Application):
         )
         try:
             done = subprocess.run(
-                [shutil.which("pkexec") or "pkexec", "/bin/sh", "-c",
+                ["/usr/bin/pkexec", "/bin/sh", "-c",
                  'python3 -c "$1" "$2" && systemctl restart lowlatd.service',
                  "sh", script, text],
                 capture_output=True, text=True, timeout=120,
@@ -576,11 +690,23 @@ class App(Gtk.Application):
 
     # ---------- pagina de convidados ----------
     def guests_page(self):
-        box = self.page("Convidados", "guests")
-        self.guests = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        box.pack_start(self.guests, False, False, 0)
+        self.guests_box = self.page("Convidados", "guests")
+        self.guests = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.guests_box.pack_start(self.guests, False, False, 0)
+        self.empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=40)
+        icon = Gtk.Image.new_from_icon_name("video-display-symbolic", Gtk.IconSize.DIALOG)
+        icon.get_style_context().add_class("empty-icon")
+        self.empty.pack_start(icon, False, False, 0)
+        title = Gtk.Label(label="Nenhum convidado")
+        title.get_style_context().add_class("app-title")
+        self.empty.pack_start(title, False, False, 0)
+        self.empty.pack_start(
+            Gtk.Label(label="Quando alguém se conectar, aparece aqui com as permissões.",
+                      xalign=0.5, wrap=True, max_width_chars=38),
+            False, False, 0,
+        )
 
-    def latency_text(self, guest):
+    def latency_values(self, guest):
         lat = guest.get("latency") or {}
 
         def num(key):
@@ -590,38 +716,70 @@ class App(Gtk.Application):
                 return 0.0
 
         return (
-            f"enc {num('encode'):.1f} ms · dec {num('decode'):.1f} ms · "
-            f"rede {num('network'):.1f} ms · {num('bitrate'):.1f} Mbps · cg {int(lat.get('cg', 0) or 0)}"
+            ("Enc", f"{num('encode'):.1f} ms"),
+            ("Dec", f"{num('decode'):.1f} ms"),
+            ("Rede", f"{num('network'):.1f} ms"),
+            ("Bitrate", f"{num('bitrate'):.0f} Mbps"),
+            ("CG", f"{int(lat.get('cg', 0) or 0)}"),
         )
 
     def make_row(self, guest):
         ident = guest.get("id")
-        row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        row.get_style_context().add_class("card")
-        head = Gtk.Box(spacing=8)
-        name = guest.get("name") or f"convidado {ident}"
-        self.label(head, f"{name}  •  {'conectado' if guest.get('connected') else 'conectando'}", "title")
-        row.pack_start(head, False, False, 0)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        card.get_style_context().add_class("card")
+        self.guests.pack_start(card, False, False, 0)
 
-        perms = Gtk.Box(spacing=6)
+        head = Gtk.Box(spacing=10)
+        name = guest.get("name") or f"convidado {ident}"
+        label = Gtk.Label(label=name, xalign=0)
+        label.get_style_context().add_class("app-title")
+        head.pack_start(label, False, False, 0)
+        pill = Gtk.Label(label="conectado" if guest.get("connected") else "conectando")
+        pill.get_style_context().add_class("pill")
+        pill.get_style_context().add_class("pill-on" if guest.get("connected") else "pill-warn")
+        head.pack_start(pill, False, False, 0)
+        kick = Gtk.Button.new_from_icon_name("network-offline-symbolic", Gtk.IconSize.BUTTON)
+        kick.set_tooltip_text("Desconectar convidado")
+        kick.get_style_context().add_class("danger")
+        kick.connect("clicked", lambda *_: self.request({"kick": ident}))
+        head.pack_end(kick, False, False, 0)
+        card.pack_start(head, False, False, 0)
+
+        self.section(card, "PERMISSÕES")
+        perms = Gtk.Box(spacing=0)
+        perms.get_style_context().add_class("linked")
         toggles = {}
         for key, device in DEVICES:
-            b = Gtk.ToggleButton(label=key)
+            b = Gtk.ToggleButton(label=DEVICE_NAMES[key])
+            b.get_style_context().add_class("toggle")
             # Set the state before connecting: a programmatic toggle would
             # otherwise send a permission change back to the host on every
-            # rebuild of this list (the state arrives ~20x/s with latencies).
+            # rebuild of this list.
             b.set_active(bool(guest.get(key)))
             b.connect("toggled", lambda w, d=device: self.set_permission(ident, d))
-            perms.pack_start(b, False, False, 0)
+            perms.pack_start(b, True, True, 0)
             toggles[device] = b
-        row.pack_start(perms, False, False, 0)
+        card.pack_start(perms, False, False, 0)
 
-        lat = Gtk.Label(xalign=0, wrap=True)
-        lat.get_style_context().add_class("subtitle")
-        row.pack_start(lat, False, False, 0)
-        self.button(row, "Desconectar", lambda: self.request({"kick": ident}))
-        self.guests.pack_start(row, False, False, 0)
-        return {"lat": lat, "toggles": toggles}
+        self.section(card, "LATÊNCIAS")
+        grid = Gtk.Grid(column_spacing=8, row_spacing=8)
+        grid.set_column_homogeneous(True)
+        metrics = {}
+        for position, (metric, value) in enumerate(self.latency_values(guest)):
+            tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            tile.get_style_context().add_class("metric")
+            val = Gtk.Label(label=value, xalign=0)
+            val.get_style_context().add_class("metric-value")
+            tile.pack_start(val, False, False, 0)
+            cap = Gtk.Label(label=metric, xalign=0)
+            cap.get_style_context().add_class("metric-label")
+            tile.pack_start(cap, False, False, 0)
+            grid.attach(tile, position % 3, position // 3, 1, 1)
+            metrics[metric] = val
+        card.pack_start(grid, False, False, 0)
+
+        self.button(card, "Desconectar", lambda: self.request({"kick": ident}), cls="danger")
+        return {"metrics": metrics}
 
     def set_permission(self, guest, device):
         self.request({"permission": {"guest": guest, "device": device}})
@@ -634,6 +792,14 @@ class App(Gtk.Application):
             self.tell(str(error))
 
     # ---------- atualizacao ----------
+    def set_pill(self, label, text, on):
+        label.set_text(text)
+        style = label.get_style_context()
+        style.remove_class("pill-on")
+        style.remove_class("pill-off")
+        style.remove_class("pill-live")
+        style.add_class("pill-on" if on else "pill-off")
+
     def render(self, online, state):
         self.online = online
         self.state = state
@@ -642,14 +808,20 @@ class App(Gtk.Application):
             guests = []
 
         self.status.set_text(
-            f"Host ativo  •  {len(guests)} convidado(s)" if online else "Host indisponível"
+            "Host ativo" if online else "Host indisponível"
         )
+        self.set_pill(self.host_pill, "online" if online else "offline", online)
+        self.set_pill(self.status_pill, "on" if online else "off", online)
         self.action.set_label("Parar host" if online else "Iniciar host")
         self.info.set_text(
             f"{state.get('output', '')}  •  {state.get('width', 0)}×{state.get('height', 0)}  •  "
             f"{state.get('fps', 0)} FPS  •  {str(state.get('codec', '')).upper()}  •  "
             f"{state.get('bitrate', 0)} Mbps"
             if online else "Inicie o host para aceitar conexões."
+        )
+        self.summary.set_text(
+            f"{len(guests)} convidado(s)  •  capacidade {state.get('capacity', '—')}"
+            if online else "Sem host. O áudio local não é desviado."
         )
         current = int(state.get("bitrate", 0) or 0)
         for n, b in self.bitrate_buttons.items():
@@ -672,15 +844,20 @@ class App(Gtk.Application):
                 self.guests.remove(child)
             self.rows = {}
             if not guests:
-                self.label(self.guests, "Nenhum convidado conectado.", "subtitle")
-            for guest in guests:
-                self.rows[guest.get("id")] = self.make_row(guest)
+                self.guests.pack_start(self.empty, False, False, 0)
+                self.empty.show_all()
+            else:
+                for guest in guests:
+                    self.rows[guest.get("id")] = self.make_row(guest)
             self.guests.show_all()
 
         for guest in guests:
             row = self.rows.get(guest.get("id"))
             if row:
-                row["lat"].set_text(self.latency_text(guest))
+                for metric, value in self.latency_values(guest):
+                    label = row["metrics"].get(metric)
+                    if label is not None:
+                        label.set_text(value)
 
         req = (state.get("approval") or {}) if online else {}
         if req.get("id") is not None:
