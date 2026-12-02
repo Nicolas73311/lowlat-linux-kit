@@ -412,10 +412,10 @@ index f78641a..c6611e1 100644
          let mut dialog = match std::process::Command::new("/usr/bin/zenity")
 diff --git a/crates/daemon/src/share.rs b/crates/daemon/src/share.rs
 new file mode 100644
-index 0000000..66fc5b6
+index 0000000..96170de
 --- /dev/null
 +++ b/crates/daemon/src/share.rs
-@@ -0,0 +1,439 @@
+@@ -0,0 +1,465 @@
 +//! The invitation link, and the secret that makes it work.
 +//!
 +//! **A host that advertises a secret is invite-only.** The service lists the
@@ -427,9 +427,9 @@ index 0000000..66fc5b6
 +//! use.
 +//!
 +//! The peer half of the link is the account this host belongs to, read from the
-+//! environment the login writes (`KESSEL_HOST_PEER`), and is digits only: the
-+//! link is built from it verbatim, so anything else is refused here rather than
-+//! put on a listing.
++//! environment the login writes (`KESSEL_HOST_PEER`), and is a base64url token:
++//! the link is built from it verbatim, so anything else is refused here rather
++//! than put on a listing.
 +
 +use std::io::{Read as _, Write as _};
 +use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
@@ -644,9 +644,14 @@ index 0000000..66fc5b6
 +    std::env::var("KESSEL_HOST_PEER").unwrap_or_default()
 +}
 +
-+/// Whether a peer can be put in a link: non-empty, digits only.
++/// Whether a peer can be put in a link: base64url (`[A-Za-z0-9_-]`), 8 to 64
++/// characters. Anything else -- empty, a space, a control character -- is
++/// refused rather than written into the listing.
 +pub(crate) fn valid_peer(peer: &str) -> bool {
-+    !peer.is_empty() && peer.bytes().all(|byte| byte.is_ascii_digit())
++    (8..=64).contains(&peer.len())
++        && peer
++            .bytes()
++            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 +}
 +
 +fn hex(bytes: &[u8]) -> String {
@@ -700,6 +705,27 @@ index 0000000..66fc5b6
 +        assert!(!Share::valid("01234567 "));
 +        assert!(!Share::valid("DEADBEEF"));
 +        assert!(!Share::valid("0123456\u{e9}"));
++    }
++
++    #[test]
++    fn only_base64url_peers_of_eight_to_sixty_four_characters_are_valid() {
++        assert!(valid_peer("3MkV5c6JqRDVhjiNC5BUshzmquH"));
++        assert!(valid_peer("abcdefgh"));
++        assert!(valid_peer("ABCDEFGH"));
++        assert!(valid_peer("01234567"));
++        assert!(valid_peer("a_b-c_9Z"));
++        assert!(valid_peer(&"a".repeat(64)));
++
++        assert!(!valid_peer(""));
++        assert!(!valid_peer("abcdefg")); // too short
++        assert!(!valid_peer(&"a".repeat(65))); // too long
++        assert!(!valid_peer("abcdefg "));
++        assert!(!valid_peer("abcdefg!"));
++        assert!(!valid_peer("abcdefg\n"));
++        assert!(!valid_peer("abcédefg"));
++        assert!(!valid_peer("abc+defg"));
++        assert!(!valid_peer("abc/defg"));
++        assert!(!valid_peer("abc=defg"));
 +    }
 +
 +    #[test]
@@ -832,11 +858,11 @@ index 0000000..66fc5b6
 +        assert!(!share.enabled);
 +
 +        unsafe {
-+            std::env::set_var("KESSEL_HOST_PEER", "4242");
++            std::env::set_var("KESSEL_HOST_PEER", "3MkV5c6JqRDVhjiNC5BUshzmquH");
 +        }
 +        assert!(share.enable().is_ok());
 +        assert!(share.enabled);
-+        assert_eq!(share.peer, "4242");
++        assert_eq!(share.peer, "3MkV5c6JqRDVhjiNC5BUshzmquH");
 +        assert!(Share::valid(&share.secret));
 +
 +        // A secret already present is kept rather than replaced.
@@ -892,7 +918,7 @@ index 5a7b2c8..768bf0b 100644
  EnvironmentFile=/etc/lowlat/lowlatd.env
  
 diff --git a/scripts/kessel-login.py b/scripts/kessel-login.py
-index 73a2ab3..c66de31 100755
+index 73a2ab3..732fba8 100755
 --- a/scripts/kessel-login.py
 +++ b/scripts/kessel-login.py
 @@ -10,6 +10,7 @@ daemon does on its own; a machine that has been off for a week logs in again.
@@ -926,7 +952,7 @@ index 73a2ab3..c66de31 100755
      folder = os.path.dirname(ENV_FILE)
      descriptor, temporary = tempfile.mkstemp(prefix=".lowlat-login-", dir=folder)
      try:
-@@ -141,11 +130,59 @@ def install(token):
+@@ -141,11 +130,62 @@ def install(token):
      finally:
          if os.path.exists(temporary):
              os.unlink(temporary)
@@ -940,10 +966,13 @@ index 73a2ab3..c66de31 100755
 +
 +
 +def validate_peer(peer):
-+    # The host peer id is a decimal number from the service. Anything else
-+    # (including an embedded newline) would inject a second setting.
-+    if any(not (char.isascii() and char.isdigit()) for char in peer):
-+        raise ValueError("host peer id must be digits")
++    # The host peer id is a base64url token from the service (for example
++    # 3MkV5c6JqRDVhjiNC5BUshzmquH). Anything else (including an embedded
++    # space or newline) would inject a second setting or a broken link.
++    if not (8 <= len(peer) <= 64 and all(
++        char.isascii() and (char.isalnum() or char in "-_") for char in peer
++    )):
++        raise ValueError("host peer id must be base64url (8 to 64 characters)")
 +
 +
 +def set_line(lines, key, value):
@@ -986,7 +1015,7 @@ index 73a2ab3..c66de31 100755
  def installed_token():
      for line in read_env().splitlines():
          if line.startswith("KESSEL_SESSION="):
-@@ -153,6 +190,54 @@ def installed_token():
+@@ -153,6 +193,57 @@ def installed_token():
      return ""
  
  
@@ -1020,8 +1049,8 @@ index 73a2ab3..c66de31 100755
 +            chosen = host
 +    if chosen is None:
 +        sys.exit("kessel-login: no host for this machine in the account listing")
-+    # The service names this number `peer_id`; a listing that predates the
-+    # rename carries the same value as `id`, so that is the fallback.
++    # The service names the peer `peer_id`; a listing that predates the rename
++    # carries the same value as `id`, so that is the fallback.
 +    ident = chosen.get("peer_id") or chosen.get("id")
 +    keys = ", ".join(sorted(str(key) for key in chosen)) or "no fields"
 +    if ident is None:
@@ -1030,10 +1059,13 @@ index 73a2ab3..c66de31 100755
 +            "the host listing has these keys: %s" % keys
 +        )
 +    peer = str(ident)
-+    if not (peer.isascii() and peer.isdigit()):
++    try:
++        validate_peer(peer)
++    except ValueError:
 +        sys.exit(
-+            "kessel-login: the chosen host's peer id %r is not a number "
-+            "(from peer_id/id); the host listing has these keys: %s" % (peer, keys)
++            "kessel-login: the chosen host's peer id %r is not base64url "
++            "(8 to 64 characters, from peer_id/id); the host listing has "
++            "these keys: %s" % (peer, keys)
 +        )
 +    return peer
 +
@@ -1041,7 +1073,7 @@ index 73a2ab3..c66de31 100755
  def need_root(what):
      if os.geteuid() != 0:
          sys.exit("kessel-login: %s needs to run as root (sudo)" % what)
-@@ -163,8 +248,22 @@ def main():
+@@ -163,8 +254,22 @@ def main():
      mode = parser.add_mutually_exclusive_group()
      mode.add_argument("--install", action="store_true", help="save the session securely and leave hosting off")
      mode.add_argument("--logout", action="store_true", help="revoke the session %s carries" % ENV_FILE)
@@ -1064,7 +1096,7 @@ index 73a2ab3..c66de31 100755
      if args.logout:
          need_root("--logout")
          subprocess.run(["systemctl", "stop", UNIT], check=True)
-@@ -186,7 +285,7 @@ def main():
+@@ -186,7 +291,7 @@ def main():
      name = account_name(token)
      print("kessel-login: logged in as %s, host peer %s" % (name or "?", session.get("host_peer_id", "?")))
      if args.install:
@@ -1074,19 +1106,19 @@ index 73a2ab3..c66de31 100755
      else:
          print("KESSEL_SESSION=" + token)
 diff --git a/tests/test_desktop_tools.py b/tests/test_desktop_tools.py
-index cf08b9f..75dd7d6 100644
+index cf08b9f..031608f 100644
 --- a/tests/test_desktop_tools.py
 +++ b/tests/test_desktop_tools.py
-@@ -29,14 +29,35 @@ class LoginTests(unittest.TestCase):
+@@ -29,14 +29,36 @@ class LoginTests(unittest.TestCase):
              env.write_text('LOWLATD_ARGS=--require-tray\nKESSEL_SESSION=old\n')
              env.chmod(0o644)
              with patch.object(login, 'ENV_FILE', str(env)), patch.object(login.subprocess, 'run') as command:
 -                login.install('example-token_123=')
 -                self.assertEqual(env.read_text(), 'LOWLATD_ARGS=--require-tray\nKESSEL_SESSION=example-token_123=\n')
-+                login.install('example-token_123=', '4242')
++                login.install('example-token_123=', '3MkV5c6JqRDVhjiNC5BUshzmquH')
 +                self.assertEqual(
 +                    env.read_text(),
-+                    'LOWLATD_ARGS=--require-tray\nKESSEL_SESSION=example-token_123=\nKESSEL_HOST_PEER=4242\n',
++                    'LOWLATD_ARGS=--require-tray\nKESSEL_SESSION=example-token_123=\nKESSEL_HOST_PEER=3MkV5c6JqRDVhjiNC5BUshzmquH\n',
 +                )
                  self.assertEqual(env.stat().st_mode & 0o777, 0o600)
                  command.assert_called_once_with(['systemctl', 'stop', 'lowlatd'], check=True)
@@ -1094,48 +1126,49 @@ index cf08b9f..75dd7d6 100644
                  self.assertEqual(login.installed_token(), '')
              self.assertEqual(list(Path(folder).iterdir()), [env])
  
-+    def test_host_peer_is_written_and_must_be_numeric(self):
++    def test_host_peer_is_written_and_must_be_base64url(self):
 +        with tempfile.TemporaryDirectory() as folder:
 +            env = Path(folder) / 'lowlatd.env'
 +            env.write_text('KESSEL_SESSION=kept\nKESSEL_HOST_PEER=old\n')
 +            with patch.object(login, 'ENV_FILE', str(env)), patch.object(login.subprocess, 'run') as command:
-+                login.install('token-1', '12345')
-+                self.assertEqual(env.read_text(), 'KESSEL_SESSION=token-1\nKESSEL_HOST_PEER=12345\n')
-+                for peer in ['12a', '1 2', 'peer\nOTHER=oops', 'seven', '-1']:
++                login.install('token-1', '3MkV5c6JqRDVhjiNC5BUshzmquH')
++                self.assertEqual(env.read_text(), 'KESSEL_SESSION=token-1\nKESSEL_HOST_PEER=3MkV5c6JqRDVhjiNC5BUshzmquH\n')
++                for peer in ['12a', '1 2', 'peer\nOTHER=oops', 'seven', '-1',
++                             'abcdefg', 'a' * 65, 'abc!defg', 'abc/defg']:
 +                    with self.assertRaises(ValueError):
 +                        login.install('token-1', peer)
-+                self.assertEqual(env.read_text(), 'KESSEL_SESSION=token-1\nKESSEL_HOST_PEER=12345\n')
++                self.assertEqual(env.read_text(), 'KESSEL_SESSION=token-1\nKESSEL_HOST_PEER=3MkV5c6JqRDVhjiNC5BUshzmquH\n')
 +                # --peer rewrites only the peer id, never the session.
-+                login.install_peer('777')
-+                self.assertEqual(env.read_text(), 'KESSEL_SESSION=token-1\nKESSEL_HOST_PEER=777\n')
++                login.install_peer('abcdefgh')
++                self.assertEqual(env.read_text(), 'KESSEL_SESSION=token-1\nKESSEL_HOST_PEER=abcdefgh\n')
 +                with self.assertRaises(ValueError):
-+                    login.install_peer('not-a-number')
++                    login.install_peer('not-a-number!')
 +                command.assert_called_once_with(['systemctl', 'stop', 'lowlatd'], check=True)
 +
      def test_invalid_token_cannot_inject_configuration(self):
          with tempfile.TemporaryDirectory() as folder:
              env = Path(folder) / 'env'
-@@ -66,6 +87,35 @@ class LoginTests(unittest.TestCase):
+@@ -66,6 +88,35 @@ class LoginTests(unittest.TestCase):
                  login.main()
              command.assert_called_once_with(['systemctl', 'stop', 'lowlatd'], check=True)
  
 +    def test_listed_host_peer_prefers_peer_id_and_falls_back_to_id(self):
-+        preferred = {'data': [{'id': '111', 'peer_id': '222', 'self': True}]}
++        preferred = {'data': [{'id': '111', 'peer_id': '3MkV5c6JqRDVhjiNC5BUshzmquH', 'self': True}]}
 +        with patch.object(login, 'call', return_value=(200, preferred)):
-+            self.assertEqual(login.listed_host_peer('token'), '222')
-+        legacy = {'data': [{'id': '333', 'self': True}]}
++            self.assertEqual(login.listed_host_peer('token'), '3MkV5c6JqRDVhjiNC5BUshzmquH')
++        legacy = {'data': [{'id': 'abcdefgh', 'self': True}]}
 +        with patch.object(login, 'call', return_value=(200, legacy)):
-+            self.assertEqual(login.listed_host_peer('token'), '333')
++            self.assertEqual(login.listed_host_peer('token'), 'abcdefgh')
 +
 +    def test_listed_host_peer_explains_a_bad_peer_without_a_traceback(self):
-+        # A non-numeric id: the message names the field and the available keys
++        # A malformed id: the message names the field and the available keys
 +        # so the operator can see what the listing actually carries.
-+        bad = {'data': [{'id': 'not-a-number', 'self': True, 'name': 'desk'}]}
++        bad = {'data': [{'id': 'bad peer!', 'self': True, 'name': 'desk'}]}
 +        with patch.object(login, 'call', return_value=(200, bad)):
 +            with self.assertRaises(SystemExit) as raised:
 +                login.listed_host_peer('token')
 +        message = str(raised.exception)
-+        self.assertIn('not a number', message)
++        self.assertIn('base64url', message)
 +        self.assertIn('id', message)
 +        self.assertIn('name', message)
 +
