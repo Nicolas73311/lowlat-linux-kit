@@ -190,6 +190,7 @@ class App(Gtk.Application):
         self.link = ""
         self.background = "--background" in sys.argv
         self.toast_timer = None
+        self.copy_timer = None
         self.connect("activate", self.activate_ui)
 
     # ---------- construcao ----------
@@ -527,13 +528,40 @@ class App(Gtk.Application):
         self.request({"share": "rotate"})
         self.tell("Novo link solicitado; o anterior deixa de valer.")
 
+    def share_clipboard(self):
+        """Clipboard do GTK3 na sessão (Wayland ou X11)."""
+        display = Gdk.Display.get_default()
+        if display is None:
+            return None
+        return Gtk.Clipboard.get_for_display(display, Gdk.SELECTION_CLIPBOARD)
+
+    def copy_feedback(self, text):
+        self.share_copy.set_label(text)
+        if self.copy_timer is not None:
+            GLib.source_remove(self.copy_timer)
+        self.copy_timer = GLib.timeout_add_seconds(2, self.reset_copy_label)
+
+    def reset_copy_label(self):
+        self.copy_timer = None
+        self.share_copy.set_label("Copiar link")
+        return False
+
     def copy_share_link(self):
-        link = getattr(self, "link", "")
+        # Sempre o link completo do estado; o label só o exibe.
+        link = self.link
         if not link:
             self.tell("Nenhum link para copiar.")
             return
-        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(link, -1)
-        self.tell("Link copiado.")
+        try:
+            clipboard = self.share_clipboard()
+            if clipboard is None:
+                raise RuntimeError("área de transferência indisponível")
+            clipboard.set_text(link, -1)
+        except Exception as error:
+            self.copy_feedback("Falha ao copiar")
+            self.tell(f"Falha ao copiar o link: {error}")
+            return
+        self.copy_feedback("Link copiado")
 
     def render_share(self, online, state):
         """Atualiza o card sem reconstruir a janela; tolera a chave ausente."""
@@ -544,6 +572,7 @@ class App(Gtk.Application):
             self.share_button.set_sensitive(False)
             self.rotate_button.set_sensitive(False)
             self.share_link.set_text("")
+            self.share_link.set_tooltip_text(None)
             self.share_link.hide()
             self.share_copy.set_sensitive(False)
             self.share_note.set_text(
@@ -559,11 +588,13 @@ class App(Gtk.Application):
         self.share_button.set_label("Desativar" if enabled else "Ativar")
         if enabled and link:
             self.share_link.set_text(link)
+            self.share_link.set_tooltip_text(link)
             self.share_link.show()
             self.share_copy.set_sensitive(True)
             self.share_note.set_text("Quem tiver o link entra; rotacione para invalidar o anterior.")
         else:
             self.share_link.set_text("")
+            self.share_link.set_tooltip_text(None)
             self.share_link.hide()
             self.share_copy.set_sensitive(False)
             self.share_note.set_text(
