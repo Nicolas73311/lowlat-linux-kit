@@ -213,7 +213,7 @@ index 5733bb7..d5d2ee8 100644
 +    }
  }
 diff --git a/crates/daemon/src/main.rs b/crates/daemon/src/main.rs
-index f78641a..c6611e1 100644
+index f78641a..4954740 100644
 --- a/crates/daemon/src/main.rs
 +++ b/crates/daemon/src/main.rs
 @@ -152,6 +152,7 @@ mod channel;
@@ -242,16 +242,15 @@ index f78641a..c6611e1 100644
          max_players: capacity,
          players,
          is_public: false,
-@@ -323,6 +324,32 @@ fn advertisement(name: &str, capacity: u32, players: u32) -> ConnUpdate {
+@@ -323,6 +324,30 @@ fn advertisement(name: &str, capacity: u32, players: u32) -> ConnUpdate {
      }
  }
  
 +/// Announce the host, and the invitation if one is offered.
 +///
 +/// **Said out loud, because a secret is a door.** A host that turns into an
-+/// invite-only one changes who can reach it, and the link is the one thing an
-+/// operator has to be able to read back; logging both makes a rotation visible
-+/// in the service journal rather than only on the listing.
++/// invite-only one changes who can reach it; the journal records that the
++/// listing is invite-only and for which peer, never the secret or the link.
 +fn advertise(
 +    client: &Client,
 +    name: &str,
@@ -260,12 +259,11 @@ index f78641a..c6611e1 100644
 +    share: &share::Share,
 +) -> Result<(), lowlat_kessel::Error> {
 +    let secret = share.advertised();
-+    let link = if secret.is_empty() {
-+        String::new()
-+    } else {
-+        share::Share::link(&share.peer, secret)
-+    };
-+    lowlat_common::log_info!("lowlatd: advertised secret={secret} link={link}");
++    lowlat_common::log_info!(
++        "lowlatd: advertised share enabled={} peer={}",
++        share.enabled,
++        share.peer
++    );
 +    client.send(
 +        "conn_update",
 +        &advertisement(name, capacity, occupancy(seam), secret),
@@ -275,7 +273,7 @@ index f78641a..c6611e1 100644
  /// One outbound candidate, or a readiness marker.
  fn candex<'a>(
      attempt: &'a str,
-@@ -720,6 +747,22 @@ fn act(
+@@ -720,6 +745,22 @@ fn act(
                      match outcome {
                          Ok(()) => {
                              lowlat_common::log_info!("tray: {click:?} completed");
@@ -298,7 +296,7 @@ index f78641a..c6611e1 100644
                              if click == sni::Click::Quit {
                                  std::process::exit(0);
                              }
-@@ -1465,14 +1508,15 @@ async fn session_loop(
+@@ -1465,14 +1506,15 @@ async fn session_loop(
      // What was being captured the last time every guest was told. Zero until a
      // display has been opened, which is also what a host with no stream has.
      let mut captured: u32 = 0;
@@ -318,7 +316,7 @@ index f78641a..c6611e1 100644
      lowlat_common::log_info!(
          "lowlatd: advertised as {name:?}, capacity {capacity}, {} guest(s) carried over",
          seam.occupancy()
-@@ -1515,7 +1559,7 @@ async fn session_loop(
+@@ -1515,7 +1557,7 @@ async fn session_loop(
                              lowlat_common::log_info!("lowlatd: duplicate offer ignored: {}", offer.attempt_id);
                              continue;
                          }
@@ -327,7 +325,7 @@ index f78641a..c6611e1 100644
                          let operator = seat::active_uid();
                          if reject_all || (!trusted && (pending.is_some() || operator.is_none() || channel::trays() == 0)) {
                              refuse(&client, &offer.attempt_id, &offer.from)?;
-@@ -1631,7 +1675,7 @@ async fn session_loop(
+@@ -1631,7 +1673,7 @@ async fn session_loop(
                          }
                          lowlat_common::log_info!("lowlatd: cancelled {}", cancel.attempt_id);
                          peers.remove(&cancel.attempt_id);
@@ -336,7 +334,7 @@ index f78641a..c6611e1 100644
                      }
                      // The service closes with a reason, and the reason is the
                      // only thing that distinguishes a bad session from a host
-@@ -1743,6 +1787,25 @@ async fn session_loop(
+@@ -1743,6 +1785,25 @@ async fn session_loop(
                          request.attempt
                      );
                  }
@@ -362,7 +360,7 @@ index f78641a..c6611e1 100644
              } else {
                  app::on_action(seam, settings, who, &asked);
              }
-@@ -1753,7 +1816,7 @@ async fn session_loop(
+@@ -1753,7 +1814,7 @@ async fn session_loop(
          // the channel decides whether it differs from what it last sent.
          // Nothing is worked out for nobody.
          if channel::trays() > 0 {
@@ -371,7 +369,7 @@ index f78641a..c6611e1 100644
              state["approval"] = pending
                  .as_ref()
                  .map_or(serde_json::Value::Null, approval::Pending::state);
-@@ -1884,10 +1947,7 @@ async fn session_loop(
+@@ -1884,10 +1945,7 @@ async fn session_loop(
                      // others are in changed too, and a guest that joined
                      // earlier has no way to ask.
                      app::announce_guests(seam);
@@ -383,7 +381,7 @@ index f78641a..c6611e1 100644
                  }
                  // The enum is non-exhaustive, so a catch-all is required across
                  // the crate boundary even though it is the shape this project
-@@ -1904,10 +1964,7 @@ async fn session_loop(
+@@ -1904,10 +1962,7 @@ async fn session_loop(
                      // Told after the reaping, so the roster describes the room
                      // as it is rather than as it was a moment ago.
                      app::announce_guests(seam);
@@ -395,7 +393,7 @@ index f78641a..c6611e1 100644
                  }
                  // **Answered here and nowhere below.** The identifier and the
                  // body are this application's protocol rather than the SDK's,
-@@ -2108,6 +2165,14 @@ fn prompt_approval(
+@@ -2108,6 +2163,14 @@ fn prompt_approval(
      mut sender: std::os::unix::net::UnixStream,
      shown: std::sync::Arc<std::sync::Mutex<sni::Shown>>,
  ) {
