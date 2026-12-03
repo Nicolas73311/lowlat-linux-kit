@@ -8,6 +8,8 @@ KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="https://github.com/chopin014/lowlat-desktop.git"
 PIN="d2f0f43ff67df1b3a8a49f5c0118868403f27ef5"
 DATA="$HOME/.local/share/lowlat"
+# O painel fica fora de $DATA: este é o caminho que o launcher publicado já usa.
+PANEL_DIR="$HOME/.local/share/lowlat-panel"
 SRC="$DATA/src/lowlat-desktop"
 BIN="$HOME/.local/bin"
 CFG="$HOME/.config/lowlat"
@@ -406,11 +408,23 @@ PY
 
 install_panel() {
     info "Instalando painel GTK..."
-    mkdir -p "$DATA/panel" "$UNITS" "$DESKTOP" "$BIN"
-    cp "$KIT"/panel/*.py "$DATA/panel/"
+    # Instalações antigas gravavam o painel em $DATA/panel; o serviço e o
+    # launcher usam $PANEL_DIR. Migra uma vez, preservando args.txt e backups.
+    if [ -d "$DATA/panel" ] && [ ! -e "$PANEL_DIR" ]; then
+        info "Migrando painel de $DATA/panel para $PANEL_DIR"
+        # O serviço reinicia no fim desta função; parar antes evita mover o
+        # diretório com o painel em execução.
+        systemctl --user stop lowlat-panel.service >/dev/null 2>&1 || true
+        mkdir -p "$(dirname "$PANEL_DIR")"
+        mv "$DATA/panel" "$PANEL_DIR"
+    elif [ -d "$DATA/panel" ]; then
+        warn "painel legado em $DATA/panel mantido; usando $PANEL_DIR"
+    fi
+    mkdir -p "$PANEL_DIR" "$UNITS" "$DESKTOP" "$BIN"
+    cp "$KIT"/panel/*.py "$PANEL_DIR/"
     cat > "$BIN/lowlat-panel" <<EOF
 #!/bin/sh
-exec python3 "\$HOME/.local/share/lowlat/panel/desktop_app.py" "\$@"
+exec python3 "$PANEL_DIR/desktop_app.py" "\$@"
 EOF
     chmod 755 "$BIN/lowlat-panel"
     install -m 755 "$KIT/bin/lowlat-approve" "$BIN/lowlat-approve"
@@ -448,7 +462,7 @@ uninstall_kit() {
     rm -f "$UNITS/lowlat-audio-session.service" "$UNITS/lowlat-audio-routing.service" \
           "$UNITS/lowlat-panel.service" "$UNITS/lowlat-tray.service.d/override.conf"
     rmdir "$UNITS/lowlat-tray.service.d" 2>/dev/null || true
-    rm -rf "$DATA/audio" "$DATA/panel"
+    rm -rf "$DATA/audio" "$PANEL_DIR" "$DATA/panel"
     rm -f "$CFG/audio.env"
     systemctl --user daemon-reload
     info "Fonte e binário do lowlat NÃO foram removidos. Use: pkexec sh $SRC/packaging/install.sh --uninstall"

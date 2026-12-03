@@ -97,7 +97,8 @@ lista genericamente o que falta.
 |---|---|
 | `/usr/bin/lowlatd`, `lowlat-login`, `lowlat-launch` | binário patchado + helpers do fork (via `packaging/install.sh`) |
 | `/etc/lowlat/lowlatd.env` | **só a linha `LOWLATD_ARGS`**; `KESSEL_SESSION` e `PULSE_SERVER` são preservados |
-| `~/.local/share/lowlat/{src,audio,panel}` | fonte com patches, scripts de áudio, painel |
+| `~/.local/share/lowlat/{src,audio}` | fonte com patches, scripts de áudio |
+| `~/.local/share/lowlat-panel` | painel GTK instalado (com `args.txt` e backups) |
 | `~/.local/bin/{lowlat-panel,lowlat-audio,lowlat-launch,lowlat-approve}` | wrappers do usuário |
 | `~/.config/lowlat/audio.env` | sink físico detectado e apps que ficam no físico |
 | `~/.config/systemd/user/lowlat-*.service` | unidades do painel e do áudio |
