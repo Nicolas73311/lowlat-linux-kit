@@ -18,6 +18,15 @@ applies to whoever connects.
 - Peer: `KESSEL_HOST_PEER`, a base64url token (~27 chars; 8–64 accepted), read
   from the daemon environment.
 
+## Invite secret logging
+
+Since lowlat-desktop `a31e99c` (kit `b890ae8`), `lowlatd` logs only
+`advertised share enabled=<bool> peer=<peer>`; the secret and the link never
+reach the journal. The share secret was rotated after that upgrade, so the
+previous links are invalid and the older journal entries contain only dead
+secrets. The live link is read and copied from the panel's **Compartilhar**
+card; it is not recorded here.
+
 ## Peer discovery
 
 The Parsec peer id is base64url, **not digits** (~27 chars). The original
@@ -60,7 +69,9 @@ Install `panel/desktop_app.py` at `~/.local/share/lowlat-panel/desktop_app.py`
 - kit `57d9413` — "Panel: invite link card (share on/off, rotate, copy)".
 - kit `b4bff2c` — "Panel: show and copy the invite link" (amends `661e5b9`;
   GTK3-only clipboard, feedback on copy).
-- kit `<this commit>` — "Docs: share feature completed".
+- lowlat-desktop `a31e99c` — "Share: keep the invite secret out of the journal".
+- kit `b890ae8` — "Kit: keep the invite secret out of the journal".
+- kit `<this commit>` — "Docs: secret no longer logged".
 
 ## Pending
 
