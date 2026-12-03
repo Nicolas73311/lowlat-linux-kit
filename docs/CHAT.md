@@ -1,0 +1,111 @@
+# Chat over Parsec user data
+
+**Implemented** (2026-12-03). Chat rides the same Parsec user-data channel as
+the clipboard, in both directions, and is shown in the panel's **Chat** card.
+The host→guest and panel paths work locally; the guest→host path still needs a
+test with a friend (see the limitations).
+
+## Protocol
+
+- The transport is Parsec **user-data, opcode 17**, with **sub-id `0`**.
+  Smash Soda and the Parsec SDK establish the convention:
+  `ParsecClientSendUserData(ps, 0, text)` from the guest and
+  `ParsecHostSendUserData(guest.id, 0, text)` from the host. lowlat uses the
+  same identifier on both sides (`id::CHAT = 0`).
+- The body is **UTF-8 text in C-string form**: NUL-terminated, with no JSON
+  envelope and no timestamp. lowlat always writes the terminator and strips it
+  on receipt; a body that is not valid UTF-8 is not repaired.
+- The protocol has no room primitive. **A broadcast is one send per guest**;
+  `send_user_data_all` simply walks every connected guest and calls
+  `send_user_data` for each. A direct line names one guest instead.
+
+## Daemon (`lowlat-desktop` `99f4006`)
+
+- **In-memory ring of the last 50 messages**, never written to disk. The ring
+  and its sequence survive a signaling reconnect but not a daemon restart.
+- Each entry is `{seq, guest, name, text, ts}`:
+  - `seq` is monotonic across the ring, so the panel can order and deduplicate
+    identical lines.
+  - `guest` is the host-assigned guest number, or `null` for a line the desktop
+    sent. `name` comes from signaling (capped at 64 bytes), so a guest cannot
+    choose what the panel calls it; the fallback is `guest N`.
+  - `text` is capped at **1023 bytes of UTF-8**, cut on a character boundary.
+  - `ts` is Unix seconds.
+- Inbound guest text is accepted only if it is valid UTF-8 and not empty or
+  all whitespace after the terminator is cut. Empty and oversized input is
+  dropped or clipped; malformed input never reaches the ring.
+- An inbound guest line is recorded and then **rebroadcast to every guest**,
+  which is what makes it visible in the stock client.
+- **Message content is never logged.** The journal line carries only the guest,
+  the sub-id, the byte length and, for ids that do not carry user text, a short
+  printable prefix. For chat and clipboard the `body=` field is empty.
+- The state published to trays includes `state.messages`, oldest first.
+- Tray commands over the session channel:
+  - `{"chat":{"text":"..."}}` — broadcast to every guest.
+  - `{"chat":{"guest":N,"text":"..."}}` — direct to guest `N`.
+  A command is refused if the text is empty, longer than 1023 bytes, contains
+  an embedded NUL, or names a guest that is not an integer.
+- A host-sent line is recorded with `guest` `null` and name `Host`, whether or
+  not any guest is connected.
+
+## Panel (`9155734` + `277a2aa`)
+
+- A **Chat** card below the share card. It reads `state.messages` and updates
+  incrementally by `seq`: contiguous new lines are appended, a gap or a
+  rewind rebuilds the view, and an unchanged `seq` is ignored. The view keeps
+  at most 200 lines.
+- Sending is **broadcast only**: `{"chat":{"text":"..."}}`. There is no local
+  echo; the line appears when it comes back in the daemon's state.
+- The 1023-byte cap is enforced before sending, independent of the entry's
+  1000-character GTK limit. A longer message is not sent: the panel shows
+  "Mensagem muito longa: máximo 1023 bytes" and keeps the text for editing.
+- If the daemon does not publish `state.messages` (an older `lowlatd`), the
+  card shows **"Chat indisponível: instale o lowlatd com suporte a chat"** and
+  disables the entry and the Send button. With the host offline it shows
+  "Inicie o host para conversar." instead.
+- Line breaks from a peer are flattened to spaces before display, so one
+  message cannot forge the `[HH:MM] Name: text` format. The line is rendered as
+  plain text, not markup.
+
+## Known limitations
+
+- **No persistence.** The ring lives only in the daemon process; a restart
+  clears the conversation.
+- **The sender may see its own line echoed.** The rebroadcast includes the
+  author because the host has no way to exclude one guest from a user-data
+  broadcast. This matches Smash Soda's behaviour.
+- **No rate limit.** Any guest can send as fast as the control channel
+  carries; there is no per-guest throttle or queue.
+- **Any local process can read the state.** The session socket
+  `/run/lowlatd/session` is mode `0666`, so any local tray can connect and read
+  `state.messages`. This is accepted for a single-user desktop; it is not a
+  multi-user boundary.
+- **The guest→host path with a stock client is not tested with a friend yet.**
+  Sub-id `0` follows the Smash Soda / SDK convention, and the host→guest path
+  works, but no real external guest has sent a line to this host yet.
+
+## Testing
+
+1. With the host online, have a friend type in the Parsec client's chat.
+   The line should appear in the panel's Chat card, preceded by `[HH:MM]` and
+   the name signaling reported.
+2. If it does not appear, check which sub-id the client actually used:
+
+   ```sh
+   journalctl -u lowlatd -n 20 -o cat | grep 'sent id='
+   ```
+
+   The line reports the real sub-id and, for ids that are not chat or
+   clipboard, a printable prefix of the body. If the id is not `0`, the daemon
+   treats the message as somebody else's protocol and ignores it.
+3. Type in the panel and send: the guest should see the line in the Parsec
+   client. The panel itself shows it only after the daemon publishes it back
+   in `state.messages`.
+
+## Commits
+
+- `lowlat-desktop` `99f4006` — "Chat: relay Parsec user-data chat through the
+  daemon".
+- kit `0454008` — "Kit: sync chat support" (core patch).
+- kit `9155734` — "Panel: chat card over the host channel".
+- kit `277a2aa` — "Panel: cap chat at the daemon's byte limit".
