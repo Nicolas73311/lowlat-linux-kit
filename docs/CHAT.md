@@ -40,7 +40,8 @@ panel→guest (a line sent from the panel reaches the guest's client).
 - **Message content is never logged.** The journal line carries only the guest,
   the sub-id, the byte length and, for ids that do not carry user text, a short
   printable prefix. For chat and clipboard the `body=` field is empty.
-- The state published to trays includes `state.messages`, oldest first.
+- The state published to an authorised tray includes `state.messages`, oldest
+  first.
 - Tray commands over the session channel:
   - `{"chat":{"text":"..."}}` — broadcast to every guest.
   - `{"chat":{"guest":N,"text":"..."}}` — direct to guest `N`.
@@ -77,10 +78,12 @@ panel→guest (a line sent from the panel reaches the guest's client).
   broadcast. This matches Smash Soda's behaviour.
 - **No rate limit.** Any guest can send as fast as the control channel
   carries; there is no per-guest throttle or queue.
-- **Any local process can read the state.** The session socket
-  `/run/lowlatd/session` is mode `0666`, so any local tray can connect and read
-  `state.messages`. This is accepted for a single-user desktop; it is not a
-  multi-user boundary.
+- **The socket is open to every local uid; the protocol is not.** The session
+  socket `/run/lowlatd/session` is mode `0666`, so any local process can open
+  it, but the greeting admits a connection as tray or helper only when its
+  kernel-authenticated uid is root's or the active seat's. Any other uid is
+  refused at hello and receives no state, so `state.messages` reaches only an
+  authorised tray. The mode is not the boundary; the greeting is.
 - **The guest→host path with a stock client depends on sub-id `0`.** Following
   the Smash Soda / SDK convention, the daemon matches sub-id `0`; the path was
   validated with the stock client on 2026-12-03, but a client that used another

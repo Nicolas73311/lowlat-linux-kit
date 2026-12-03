@@ -84,3 +84,10 @@ access. **Reject** was not exercised in this test.
 - Never commit or publish the invite link or the secret. The link carries the
   secret and grants invite-only access until it is rotated or sharing is turned
   off.
+- The session socket `/run/lowlatd/session` is mode `0666`, but that only lets a
+  local process open it. The greeting admits a tray or helper only when the
+  kernel-authenticated uid is root's or the active seat's; any other uid is
+  refused at hello, so `state.share` — and with it the live link and secret —
+  reaches only an authorised tray. Each share action is checked again because
+  the seat's owner may change after connection. The file mode is not the
+  boundary; the greeting is.
