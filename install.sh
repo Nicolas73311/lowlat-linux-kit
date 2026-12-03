@@ -408,6 +408,10 @@ PY
 
 install_panel() {
     info "Instalando painel GTK..."
+    local soda_module="$KIT/scripts/soda_arcade_publish.py"
+    if [ ! -f "$soda_module" ]; then
+        die "módulo do Soda Arcade não encontrado: $soda_module"
+    fi
     # Instalações antigas gravavam o painel em $DATA/panel; o serviço e o
     # launcher usam $PANEL_DIR. Migra uma vez, preservando args.txt e backups.
     if [ -d "$DATA/panel" ] && [ ! -e "$PANEL_DIR" ]; then
@@ -421,10 +425,10 @@ install_panel() {
         warn "painel legado em $DATA/panel mantido; usando $PANEL_DIR"
     fi
     mkdir -p "$PANEL_DIR" "$UNITS" "$DESKTOP" "$BIN"
+    # O painel importa soda_arcade_publish como módulo vizinho. Copie-o
+    # primeiro para nunca deixar uma instalação de painel sem esse import.
+    cp "$soda_module" "$PANEL_DIR/"
     cp "$KIT"/panel/*.py "$PANEL_DIR/"
-    # O panel importa soda_arcade_publish como módulo vizinho; o CLI vive em
-    # scripts/ no repo, mas precisa ser copiado ao lado do painel instalado.
-    cp "$KIT"/scripts/soda_arcade_publish.py "$PANEL_DIR/"
     cat > "$BIN/lowlat-panel" <<EOF
 #!/bin/sh
 exec python3 "$PANEL_DIR/desktop_app.py" "\$@"
