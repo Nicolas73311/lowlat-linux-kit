@@ -73,10 +73,11 @@ Install `panel/desktop_app.py` at `~/.local/share/lowlat-panel/desktop_app.py`
 - kit `b890ae8` — "Kit: keep the invite secret out of the journal".
 - kit `<this commit>` — "Docs: secret no longer logged".
 
-## Pending
+## Validated end to end
 
-- End-to-end test with a second account: open the invite link, check that the
-  approval appears, then Accept and Reject.
+**2026-12-03.** Tested with a second account on another device: the invite link
+opened, the connection approval appeared, and **Accept** granted the guest
+access. **Reject** was not exercised in this test.
 
 ## Security
 
