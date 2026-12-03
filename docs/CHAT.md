@@ -1,9 +1,10 @@
 # Chat over Parsec user data
 
-**Implemented** (2026-12-03). Chat rides the same Parsec user-data channel as
-the clipboard, in both directions, and is shown in the panel's **Chat** card.
-The host→guest and panel paths work locally; the guest→host path still needs a
-test with a friend (see the limitations).
+**Implemented and validated with the stock client** (2026-12-03). Chat rides
+the same Parsec user-data channel as the clipboard, in both directions, and is
+shown in the panel's **Chat** card. Both paths were checked end to end with the
+stock Parsec client: guest→panel (a guest line reaches the Chat card) and
+panel→guest (a line sent from the panel reaches the guest's client).
 
 ## Protocol
 
@@ -80,11 +81,14 @@ test with a friend (see the limitations).
   `/run/lowlatd/session` is mode `0666`, so any local tray can connect and read
   `state.messages`. This is accepted for a single-user desktop; it is not a
   multi-user boundary.
-- **The guest→host path with a stock client is not tested with a friend yet.**
-  Sub-id `0` follows the Smash Soda / SDK convention, and the host→guest path
-  works, but no real external guest has sent a line to this host yet.
+- **The guest→host path with a stock client depends on sub-id `0`.** Following
+  the Smash Soda / SDK convention, the daemon matches sub-id `0`; the path was
+  validated with the stock client on 2026-12-03, but a client that used another
+  sub-id would be ignored (see Testing for the diagnostic).
 
 ## Testing
+
+Validated with the stock Parsec client on 2026-12-03 in both directions.
 
 1. With the host online, have a friend type in the Parsec client's chat.
    The line should appear in the panel's Chat card, preceded by `[HH:MM]` and
@@ -100,7 +104,8 @@ test with a friend (see the limitations).
    treats the message as somebody else's protocol and ignores it.
 3. Type in the panel and send: the guest should see the line in the Parsec
    client. The panel itself shows it only after the daemon publishes it back
-   in `state.messages`.
+   in `state.messages`. This is the panel→guest direction validated on
+   2026-12-03.
 
 ## Commits
 
