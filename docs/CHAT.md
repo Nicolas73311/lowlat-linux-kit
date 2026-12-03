@@ -69,6 +69,54 @@ panel→guest (a line sent from the panel reaches the guest's client).
   message cannot forge the `[HH:MM] Name: text` format. The line is rendered as
   plain text, not markup.
 
+## Overlay no jogo
+
+O overlay mostra as últimas mensagens do chat **sobre o jogo**, em texto puro,
+sem card, painel, moldura ou qualquer fundo. O texto é branco com contorno
+preto para legibilidade, alinhado à direita no canto superior direito. A
+janela é click-through (não recebe clique nem rolagem) e nunca rouba o foco do
+jogo.
+
+```sh
+lowlat-chat-overlay --toggle   # liga se estiver desligado; desliga se estiver ligado
+lowlat-chat-overlay --quit     # encerra uma instância ativa
+```
+
+O `--toggle` encerra o processo ao desligar (não deixa um tray oculto). O
+processo fala com o daemon como um tray e apenas lê `state.messages`; ele não
+envia mensagens. A instância é única: o controle usa
+`$XDG_RUNTIME_DIR/lowlat-chat-overlay.sock` (modo `0600`) e um protocolo de uma
+linha. Se o `XDG_RUNTIME_DIR` não existir, o socket cai em
+`/tmp/lowlat-chat-overlay-<uid>.sock`.
+
+Atalho sugerido no Niri, em `~/.config/niri/config/keybinds.kdl` (adicione você
+mesmo; o instalador não edita a sua configuração):
+
+```kdl
+Mod+Shift+C { spawn "lowlat-chat-overlay" "--toggle"; }
+```
+
+O `install.sh` cria o launcher `~/.local/bin/lowlat-chat-overlay`; o
+`panel/chat_overlay.py` já é copiado junto com os outros arquivos do painel.
+
+### Limitações
+
+- **Direct scanout/tearing pode ser desabilitado enquanto o overlay está
+  visível.** Uma superfície `overlay` acima do conteúdo fullscreen força o
+  compositor a compor a tela; se você depende de direct scanout ou tearing para
+  latência mínima, use o overlay só quando precisar ler o chat.
+- **Multi-monitor:** não há seletor de saída. O compositor coloca a superfície
+  na saída que ele escolher (no Niri, normalmente a focada quando o overlay é
+  aberto). Para mover de monitor, desligue e ligue o overlay com o monitor
+  desejado em foco.
+- **DRM lease/KMS exclusivo:** se um jogo ou aplicação tomar o KMS
+  exclusivamente, nenhuma superfície do compositor (inclusive este overlay)
+  aparece sobre ele.
+- **Só existe enquanto o processo está ativo.** `--toggle` desligado encerra o
+  processo; não há ícone de tray nem segundo plano.
+- **Chat somente leitura.** O overlay não tem campo de entrada nem envia
+  mensagens; use o painel para responder.
+
 ## Known limitations
 
 - **No persistence.** The ring lives only in the daemon process; a restart

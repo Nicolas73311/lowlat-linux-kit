@@ -434,6 +434,11 @@ install_panel() {
 exec python3 "$PANEL_DIR/desktop_app.py" "\$@"
 EOF
     chmod 755 "$BIN/lowlat-panel"
+    cat > "$BIN/lowlat-chat-overlay" <<EOF
+#!/bin/sh
+exec python3 "$PANEL_DIR/chat_overlay.py" "\$@"
+EOF
+    chmod 755 "$BIN/lowlat-chat-overlay"
     install -m 755 "$KIT/bin/lowlat-approve" "$BIN/lowlat-approve"
     cat > "$DESKTOP/lowlat-panel.desktop" <<EOF
 [Desktop Entry]
@@ -465,6 +470,7 @@ uninstall_kit() {
     systemctl --user disable --now lowlat-session.service >/dev/null 2>&1 || true
     systemctl --user stop lowlat-audio-session.service lowlat-audio-routing.service >/dev/null 2>&1 || true
     rm -f "$BIN/lowlat-panel" "$BIN/lowlat-approve" "$BIN/lowlat-audio" "$BIN/lowlat-launch"
+    rm -f "$BIN/lowlat-chat-overlay"
     rm -f "$DESKTOP/lowlat-panel.desktop"
     rm -f "$UNITS/lowlat-audio-session.service" "$UNITS/lowlat-audio-routing.service" \
           "$UNITS/lowlat-panel.service" "$UNITS/lowlat-tray.service.d/override.conf"
