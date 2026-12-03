@@ -4,9 +4,9 @@ PoC isolado, **não oficial**, para listar o link Parsec do lowlat
 (`https://parsec.gg/g/<peer>/<secret>/`) como uma sala do Soda Arcade.
 
 O contrato foi observado no cliente **Smash Soda** (MIT). Em **2026-12-03**
-o fluxo v2 foi validado de ponta a ponta com um link lowlat real: a sala
-apareceu no site com nome/jogo/tags e o `close` removeu a publicação. Os
-testes automatizados continuam usando um transporte HTTP falso, sem rede nem
+o card GTK publicou um link lowlat real pelo fluxo v2: a sala apareceu no
+site com nome/jogo/tags e o `close` removeu a publicação. Os testes
+automatizados continuam usando um transporte HTTP falso, sem rede nem
 keyring real.
 
 Há dois fluxos: o **v1** (`/room/create/smash`), já usado antes e mantido
@@ -213,16 +213,17 @@ disponível.
 Fechar o painel (`✕`/Quit) também não encerra a sala: as threads do card são
 daemon e a publicação só é removida por **Encerrar** (ou pelo CLI `close`).
 
-### E2E do fluxo v2 (2026-12-03)
+### E2E do card GTK (2026-12-03)
 
-Validação realizada com um link lowlat real, usando o mesmo fluxo/body do card:
+O card **SODA ARCADE** do painel foi usado com a conta e o link lowlat reais:
 
-- login e publicação v2;
+- login pelo diálogo do card e publicação v2;
 - a sala apareceu no site do Soda Arcade com **nome, jogo e tags** corretos;
 - **Encerrar** removeu a sala publicada (`close` v2).
 
-O E2E cobre este link/conta; não afirma que o v2 funcione para outras contas
-ou clients de terceiro.
+O E2E cobre este link/conta. Ele não afirma que o v1, outras contas ou
+variantes de 2FA tenham sido testados, nem que o v2 funcione em geral para
+clients de terceiro.
 
 ## Publicar a sala
 
@@ -432,15 +433,16 @@ artwork.
 
 - **API não oficial**, derivada do Smash Soda (MIT). Pode mudar ou quebrar a
   cada atualização do Soda Arcade, sem aviso.
-- **v2 experimental.** O E2E de 2026-12-03 confirmou o fluxo v2 com um link
-  lowlat (nome/jogo/tags e close), mas não há garantia para outras contas,
-  clients de terceiro ou mudanças futuras da API. Se a API recusar, use o v1
-  ou publique pelo site.
+- **v2 experimental.** O E2E do card em 2026-12-03 confirmou o fluxo v2 com
+  um link lowlat (nome/jogo/tags e close), mas não há garantia para outras
+  contas, clients de terceiro ou mudanças futuras da API. Se a API recusar,
+  use o v1 ou publique pelo site.
 - **Sem refresh token e sem OAuth.** Quando o token expirar, é preciso rodar
   `login` de novo. O `remember_me` não garante renovação.
-- **E2E limitado** ao fluxo v2 com um link lowlat em 2026-12-03. Não há E2E
-  do v1 nem de outras contas/links; a API pode validar o peer/o segredo no
-  servidor e uma sala pode ser criada sem o link funcionar para convidados.
+- **E2E limitado** ao card, ao fluxo v2 e a um link/conta em 2026-12-03. Não
+  cobre o v1, outras contas/links nem variantes de 2FA; a API pode validar o
+  peer/o segredo no servidor e uma sala pode ser criada sem o link funcionar
+  para convidados.
 - **Sala `parsec`, não `arcade`.** Não há integração com o host nativo do
   Soda Arcade, gamepads, chat ou overlay dele. Vale para v1 e v2.
 - **Termos de uso e moderação** do Soda Arcade se aplicam. Publicar links

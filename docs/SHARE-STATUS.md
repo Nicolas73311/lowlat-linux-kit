@@ -49,8 +49,24 @@ afterwards to load it.
 
 ## Panel
 
-Install `panel/desktop_app.py` at `~/.local/share/lowlat-panel/desktop_app.py`
-(mode 0644, owner nicolas) and restart `lowlat-panel.service`.
+Use o instalador do kit (`./install.sh`, opção 1): ele copia `panel/*.py` e
+`scripts/soda_arcade_publish.py` para `~/.local/share/lowlat-panel/` e
+reinicia `lowlat-panel.service`.
+
+Se o deploy for manual, copie **todos** os módulos do painel e o módulo do
+Soda para o mesmo diretório (modo 0644, owner do usuário):
+
+```sh
+install -d ~/.local/share/lowlat-panel
+install -m 644 panel/*.py scripts/soda_arcade_publish.py \
+  ~/.local/share/lowlat-panel/
+systemctl --user restart lowlat-panel.service
+```
+
+Copiar só `panel/desktop_app.py` **não funciona**: o painel importa
+`soda_arcade_panel`, que por sua vez importa `soda_arcade_publish`; faltando
+qualquer um deles, o painel falha com `ImportError`. Mantenha os `.py` juntos
+no diretório de destino.
 
 - The **Compartilhar** card shows the invite link in a selectable label and a
   **Copiar link** button. The button copies the complete `state.share.link` via
