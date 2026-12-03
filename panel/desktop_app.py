@@ -23,6 +23,7 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gtk, GLib, Gio, Gdk
 
 from host_channel import Channel
+from soda_arcade_panel import SodaArcadeCard
 
 DEVICES = (("gamepad", 0), ("keyboard", 1), ("mouse", 2))
 DEVICE_NAMES = {"gamepad": "Gamepad", "keyboard": "Teclado", "mouse": "Mouse"}
@@ -406,6 +407,9 @@ class App(Gtk.Application):
         self.tell("Estado atualizado.")
 
     def quit_all(self):
+        # A sala publicada no Soda Arcade NÃO é encerrada aqui: fechar o
+        # painel não deve despublicar o link. As threads do card são daemon e
+        # terminam junto com o processo; Encerrar é sempre explícito.
         # Todo caminho de saida devolve o audio ao sink fisico, inclusive este.
         if self.online:
             try:
@@ -507,6 +511,10 @@ class App(Gtk.Application):
         self.chat_send = self.button(chat_row, "Enviar", self.send_chat, cls="primary")
         self.chat_send.set_sensitive(False)
         chat_card.pack_start(chat_row, False, False, 0)
+
+        # O card cuida sozinho das threads de rede/keyring; o painel só passa
+        # o link atual do share a cada frame de estado.
+        self.soda_card = SodaArcadeCard(self, box)
 
         actions = self.card(box)
         self.section(actions, "OUTRAS AÇÕES")
@@ -685,10 +693,14 @@ class App(Gtk.Application):
                 "Host sem suporte a link; atualize o daemon"
                 if online else "Inicie o host para compartilhar um link."
             )
+            if hasattr(self, "soda_card"):
+                self.soda_card.set_share("", False)
             return
         enabled = bool(share.get("enabled"))
         link = share.get("link") if isinstance(share.get("link"), str) else ""
         self.link = link
+        if hasattr(self, "soda_card"):
+            self.soda_card.set_share(link, enabled)
         self.share_button.set_sensitive(True)
         self.rotate_button.set_sensitive(True)
         self.share_button.set_label("Desativar" if enabled else "Ativar")

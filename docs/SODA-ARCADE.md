@@ -3,20 +3,22 @@
 PoC isolado, **não oficial**, para listar o link Parsec do lowlat
 (`https://parsec.gg/g/<peer>/<secret>/`) como uma sala do Soda Arcade.
 
-O contrato foi observado no cliente **Smash Soda** (MIT) e verificado apenas
-por leitura de código. **Nada foi executado contra a API real neste
-repositório**: os testes usam um transporte HTTP falso, sem rede. A API pode
-validar o peer/link no servidor; não há teste E2E.
+O contrato foi observado no cliente **Smash Soda** (MIT). Em **2026-12-03**
+o fluxo v2 foi validado de ponta a ponta com um link lowlat real: a sala
+apareceu no site com nome/jogo/tags e o `close` removeu a publicação. Os
+testes automatizados continuam usando um transporte HTTP falso, sem rede nem
+keyring real.
 
 Há dois fluxos: o **v1** (`/room/create/smash`), já usado antes e mantido
 como padrão, e o **v2** (`/v2/room`), que permite nome e tags. O v2 é
-**experimental e não confirmado para client de terceiro**: o formulário novo
-do site usa esse endpoint, mas não há garantia de que o token do login v1
-sirva para criar salas v2 nem de que a API aceite publicações externas.
+**experimental**: o E2E confirmou este link/conta em 2026-12-03, mas não há
+garantia de que o token de outras contas ou clients de terceiro possa criar
+salas v2 nem de que a API aceite publicações externas em geral.
 
 O script fica em `scripts/soda_arcade_publish.py`, usa só a biblioteca padrão
-do Python 3 e **não é instalado** pelo `install.sh`. Não rode como root: o
-keyring do `secret-tool` é o da sessão do usuário.
+do Python 3 e é copiado pelo `install.sh` para `$PANEL_DIR` (ao lado do
+painel), pois o card GTK importa o mesmo módulo. Não rode como root: o keyring
+do `secret-tool` é o da sessão do usuário.
 
 ## Pré-requisito: client app registrado
 
@@ -145,12 +147,90 @@ continuam sendo removidas. O `logout` não altera variáveis de ambiente; se
 definidos, ele avisa e eles ainda têm prioridade até serem removidos do shell.
 Depois do logout, rode `login` de novo para gravar credenciais novas.
 
+## Painel GTK
+
+O painel instalado (`lowlat-panel`) tem um cartão **SODA ARCADE** na página
+**Host**, logo depois de **Compartilhar** e **Chat**. Ele usa o mesmo link do
+share atual e o mesmo state/keyring do CLI; não é preciso colar o link nem
+rodar o script no terminal.
+
+### Entrar
+
+**Entrar** abre um diálogo modal com:
+
+| campo | observação |
+|---|---|
+| Client id | pré-preenchido do keyring, se existir |
+| Client secret | oculto; necessário para o login |
+| E-mail | pré-preenchido do keyring, se existir |
+| Senha | oculto; **nunca** é salva |
+| Código 2FA | opcional, só quando a conta exigir |
+
+O login usa `SodaClient.login` e grava no keyring `token`, `client-id`,
+`client-secret` e `email` (serviço `lowlat-soda-arcade`). A senha e o código
+2FA não são persistidos. Se `secret-tool`/libsecret não estiver instalado, o
+card mostra um erro claro e o token não é gravado; use o CLI com `--no-store`
+e `SODA_TOKEN` como alternativa.
+
+O status do cartão mostra **Não conectado**, **Conectado**, **Sessão
+expirada** ou **Sala publicada** com nome e id. **Sair** remove `token`,
+`email`, `client-id` e `client-secret` do keyring (em thread) e não encerra a
+sala publicada.
+
+### Publicar
+
+O botão **Publicar** só habilita com o compartilhamento ativo e um nome de
+3–50 caracteres. Campos:
+
+| campo | regra |
+|---|---|
+| Nome da sala | obrigatório, 3–50 caracteres |
+| Jogo | opcional, até 50 caracteres (default `lowlat`) |
+| Categoria/tags | até 5 itens separados por vírgula; alias `categoria` |
+| Limite de convidados | 1–20, default 4 |
+| Descrição | opcional, até 500 caracteres |
+
+Publicar usa o link atual de **Compartilhar** (não há campo de link) e monta o
+body com `build_v2_room_payload`; o v2 é **experimental**. Sem link ou com o
+share desligado, o painel bloqueia com mensagem. Se já houver uma sala no
+state local (`~/.local/state/lowlat/soda-arcade-room.json`), o painel recusa a
+nova publicação e pede para usar **Encerrar**; ele não sobrescreve o state em
+silêncio.
+
+Se o v2 falhar, o toast mostra o `SodaError` redigido e sugere o v1 pela CLI
+(`publish` sem `--name`/`--tags`) ou publicar pelo site. O painel **não** cai
+para o v1 automaticamente. Um **401** em publish/close mostra “sessão
+expirada; entre de novo” e mantém o token no keyring até você decidir.
+
+### Encerrar
+
+**Encerrar** lê o state local e escolhe a API: v2 usa `delete_room_v2`, v1 usa
+`close_room`; depois remove o state. O host e o compartilhamento **continuam
+ligados** — encerrar a sala não para o host nem invalida o link. Se o share
+estiver desligado com uma sala publicada, o cartão avisa e mantém **Encerrar**
+disponível.
+
+Fechar o painel (`✕`/Quit) também não encerra a sala: as threads do card são
+daemon e a publicação só é removida por **Encerrar** (ou pelo CLI `close`).
+
+### E2E do fluxo v2 (2026-12-03)
+
+Validação realizada com um link lowlat real, usando o mesmo fluxo/body do card:
+
+- login e publicação v2;
+- a sala apareceu no site do Soda Arcade com **nome, jogo e tags** corretos;
+- **Encerrar** removeu a sala publicada (`close` v2).
+
+O E2E cobre este link/conta; não afirma que o v2 funcione para outras contas
+ou clients de terceiro.
+
 ## Publicar a sala
 
 1. No painel do lowlat, abra o cartão **Compartilhar** e copie o link
    `https://parsec.gg/g/<peer>/<secret>/`. O segredo não é registrado na
    documentação do kit; ele é lido em tempo de execução.
-2. Rode:
+2. Rode o CLI abaixo **ou** use o cartão **SODA ARCADE** do painel (veja
+   “Painel GTK”), que já usa esse link:
 
 ```sh
 python3 scripts/soda_arcade_publish.py publish \
@@ -352,15 +432,15 @@ artwork.
 
 - **API não oficial**, derivada do Smash Soda (MIT). Pode mudar ou quebrar a
   cada atualização do Soda Arcade, sem aviso.
-- **v2 experimental/não confirmado.** O endpoint `/v2/room` e o `DELETE` por
-  id foram inferidos do formulário novo do site. Não sabemos se o token do
-  login v1 pode criar salas v2 para um client de terceiro; se a API recusar,
-  use o v1 ou publique pelo site.
+- **v2 experimental.** O E2E de 2026-12-03 confirmou o fluxo v2 com um link
+  lowlat (nome/jogo/tags e close), mas não há garantia para outras contas,
+  clients de terceiro ou mudanças futuras da API. Se a API recusar, use o v1
+  ou publique pelo site.
 - **Sem refresh token e sem OAuth.** Quando o token expirar, é preciso rodar
   `login` de novo. O `remember_me` não garante renovação.
-- **Sem teste E2E.** Não sabemos se a API valida o peer, o segredo ou a
-  existência do host no servidor; uma sala pode ser criada e ainda assim o
-  link não funcionar para convidados.
+- **E2E limitado** ao fluxo v2 com um link lowlat em 2026-12-03. Não há E2E
+  do v1 nem de outras contas/links; a API pode validar o peer/o segredo no
+  servidor e uma sala pode ser criada sem o link funcionar para convidados.
 - **Sala `parsec`, não `arcade`.** Não há integração com o host nativo do
   Soda Arcade, gamepads, chat ou overlay dele. Vale para v1 e v2.
 - **Termos de uso e moderação** do Soda Arcade se aplicam. Publicar links
@@ -377,8 +457,8 @@ artwork.
 ## Testes
 
 ```sh
-python3 -m py_compile scripts/soda_arcade_publish.py
-python3 -m pytest -q tests/test_soda_arcade.py
+python3 -m py_compile scripts/soda_arcade_publish.py panel/soda_arcade_panel.py
+python3 -m pytest -q
 ```
 
 Os testes usam um transporte falso: nada de `urlopen` real, keyring real ou
@@ -389,4 +469,7 @@ no v2, `--tags` vazio, rejeição de placeholders de credenciais, login com
 com body vazio, `close` por state v1/v2 e por `--id`, refusa de publicação com
 state rastreado/`--force`, `logout`/`--keep-client`, redação do segredo do
 link em erros, id positivo, state file `0600`/diretório `0700`, `--dry-run`
-sem rede e erros 403/428/429.
+sem rede e erros 403/428/429. O `tests/test_soda_arcade_panel.py` cobre, sem
+abrir janela, validação dos campos, prontidão/bloqueio de publicação, status
+do card, body v2 a partir do formulário e `create_room_v2` com transporte
+falso.

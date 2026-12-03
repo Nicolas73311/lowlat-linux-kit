@@ -9,7 +9,8 @@ de conexão e permissões por convidado), com:
 - **latências por convidado** no estado publicado no canal de controle;
 - **sincronização de áudio**: o tray liga/desliga o roteamento com Host/Quit;
 - **painel GTK independente** com status, bitrate/FPS/full-FPS ao vivo,
-  convidados, permissões, kick e aprovação;
+  convidados, permissões, kick, aprovação e publicação opcional do link no
+  Soda Arcade (v2 experimental);
 - **sistema de áudio** com bus virtual, apps desviados durante a hospedagem e
   devolvidos ao sink físico ao sair (Discord fica no físico por padrão).
 

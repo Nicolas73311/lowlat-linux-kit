@@ -422,6 +422,9 @@ install_panel() {
     fi
     mkdir -p "$PANEL_DIR" "$UNITS" "$DESKTOP" "$BIN"
     cp "$KIT"/panel/*.py "$PANEL_DIR/"
+    # O panel importa soda_arcade_publish como módulo vizinho; o CLI vive em
+    # scripts/ no repo, mas precisa ser copiado ao lado do painel instalado.
+    cp "$KIT"/scripts/soda_arcade_publish.py "$PANEL_DIR/"
     cat > "$BIN/lowlat-panel" <<EOF
 #!/bin/sh
 exec python3 "$PANEL_DIR/desktop_app.py" "\$@"
@@ -462,6 +465,7 @@ uninstall_kit() {
     rm -f "$UNITS/lowlat-audio-session.service" "$UNITS/lowlat-audio-routing.service" \
           "$UNITS/lowlat-panel.service" "$UNITS/lowlat-tray.service.d/override.conf"
     rmdir "$UNITS/lowlat-tray.service.d" 2>/dev/null || true
+    # PANEL_DIR inclui o soda_arcade_publish.py copiado ao lado do painel.
     rm -rf "$DATA/audio" "$PANEL_DIR" "$DATA/panel"
     rm -f "$CFG/audio.env"
     systemctl --user daemon-reload
