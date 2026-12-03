@@ -29,6 +29,13 @@ DEVICE_NAMES = {"gamepad": "Gamepad", "keyboard": "Teclado", "mouse": "Mouse"}
 BITRATES = (5, 10, 20, 50)
 CHAT_MAX_LINES = 200
 CHAT_ENTRY_LIMIT = 1000
+CHAT_MAX_BYTES = 1023
+
+
+def chat_fits(text):
+    """O daemon recusa chat com mais de 1023 bytes UTF-8 (channel.rs, is_chat)."""
+    return len(text.encode("utf-8")) <= CHAT_MAX_BYTES
+
 
 CSS = b"""
 window { background: #141418; color: #ececf1; }
@@ -489,7 +496,8 @@ class App(Gtk.Application):
 
         chat_row = Gtk.Box(spacing=8)
         self.chat_entry = Gtk.Entry()
-        self.chat_entry.set_placeholder_text("Mensagem para todos…")
+        self.chat_entry.set_placeholder_text("Mensagem para todos… (máx. 1023 bytes)")
+        self.chat_entry.set_tooltip_text("Máx. 1023 bytes: o host recusa mensagens maiores")
         self.chat_entry.set_max_length(CHAT_ENTRY_LIMIT)
         self.chat_entry.set_hexpand(True)
         self.chat_entry.set_sensitive(False)
@@ -711,6 +719,10 @@ class App(Gtk.Application):
             return
         text = self.chat_entry.get_text().strip()
         if not text:
+            return
+        if not chat_fits(text):
+            self.tell("Mensagem muito longa: máximo 1023 bytes")
+            self.chat_entry.grab_focus()
             return
         # Sem eco local: a linha só aparece quando volta no estado do host.
         try:
