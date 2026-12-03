@@ -1,3 +1,35 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 035192b..c18fe51 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -1,8 +1,9 @@
+ name: desktop-ci
+ on:
+   push:
+-    branches: [main]
++    branches: [main, desktop]
+   pull_request:
++  workflow_dispatch:
+ permissions:
+   contents: read
+ jobs:
+@@ -12,6 +13,16 @@ jobs:
+       - uses: actions/checkout@v7
+       - name: Install Rust
+         run: rustup toolchain install 1.98.1 --profile minimal --component rustfmt --component clippy
++      # The colour conversion is checked against a reference computed on the
++      # processor, and that check runs on the software driver rather than
++      # needing a graphics card. It is the only thing that catches a wrong
++      # colour matrix: comparing a converted desktop against its source is
++      # nearly blind to one, because a desktop is mostly grey and a grey pixel
++      # carries no colour for a matrix to act on.
++      - name: Install a graphics driver for the conversion test
++        run: |
++          sudo apt-get update
++          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri libgbm1 vulkan-tools
+       - name: Format
+         run: cargo +1.98.1 fmt --all --check
+       - name: Lints
 diff --git a/crates/capture/src/convert.rs b/crates/capture/src/convert.rs
 index da1701d..14e1ddc 100644
 --- a/crates/capture/src/convert.rs
@@ -29,7 +61,7 @@ index cee8a7d..cd64f1a 100644
              .src_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
              .dst_queue_family_index(self.queue_family)
 diff --git a/crates/daemon/src/app.rs b/crates/daemon/src/app.rs
-index 4e30d95..f878096 100644
+index 4e30d95..f3b211b 100644
 --- a/crates/daemon/src/app.rs
 +++ b/crates/daemon/src/app.rs
 @@ -21,11 +21,19 @@
@@ -216,15 +248,26 @@ index 4e30d95..f878096 100644
          id::QUERY_CONFIG => {
              let described = describe(
                  seam.picture(),
-@@ -378,6 +521,7 @@ pub(crate) const KICKED: i32 = 5;
- /// kick or a change can be attributed afterwards.
+@@ -372,12 +515,14 @@ pub(crate) const KICKED: i32 = 5;
+ 
+ /// Act on what a tray asked for, saying who asked.
+ ///
+-/// **The credentials are on the line, and nothing else gates on them yet.**
+-/// Any local user may act, which is a deferral with its cost written down
+-/// (docs/07-platforms.md section 5.1); what keeps it a deferral is that a
+-/// kick or a change can be attributed afterwards.
++/// **The credentials are on the line, and the greeting already refused any
++/// other uid.** The socket is 0666, but only root or the uid of the active
++/// seat may connect as a tray or helper (docs/07-platforms.md section 5.1);
++/// each action is checked again because the owner may change after hello, and
++/// a kick or a change is attributed on the line that records it.
  pub(crate) fn on_action(
      seam: &mut Admission,
 +    chat: &mut Chat,
      settings: &Settings,
      who: crate::channel::Peer,
      body: &[u8],
-@@ -413,6 +557,9 @@ pub(crate) fn on_action(
+@@ -413,6 +558,9 @@ pub(crate) fn on_action(
              lowlat_common::log_info!("lowlatd: {by} asked to kick guest {guest}, who is not here");
          }
      }
@@ -234,7 +277,7 @@ index 4e30d95..f878096 100644
      // **The same reader a guest's request goes to**, so what a tray may change
      // and what a guest may change are one rule rather than two that drift.
      if let Some(config) = crate::channel::is_config(body) {
-@@ -452,6 +599,8 @@ pub(crate) fn state(
+@@ -452,6 +600,8 @@ pub(crate) fn state(
      shown: &mut Shown,
      peers: &std::collections::HashMap<String, crate::Introduced>,
      established: &std::collections::HashSet<String>,
@@ -243,7 +286,7 @@ index 4e30d95..f878096 100644
  ) -> serde_json::Value {
      let captured = seam.captured();
      if captured != shown.captured {
-@@ -476,6 +625,11 @@ pub(crate) fn state(
+@@ -476,6 +626,11 @@ pub(crate) fn state(
      // **Seated is not connected.** A guest has a number from the answer
      // onward, before its media path exists, and a tray telling somebody that
      // a guest arrived should mean the guest is there.
@@ -255,7 +298,7 @@ index 4e30d95..f878096 100644
      let guests: Vec<serde_json::Value> = seam
          .guests()
          .iter()
-@@ -488,6 +642,29 @@ pub(crate) fn state(
+@@ -488,6 +643,29 @@ pub(crate) fn state(
                  "mouse": guest.permissions.pointer,
                  "name": peers.get(&guest.attempt).map_or("", |peer| peer.name.as_str()),
                  "connected": established.contains(&guest.attempt),
@@ -285,7 +328,7 @@ index 4e30d95..f878096 100644
              })
          })
          .collect();
-@@ -499,6 +676,8 @@ pub(crate) fn state(
+@@ -499,6 +677,8 @@ pub(crate) fn state(
          "bitrate": bitrate_mbps,
          "codec": codec,
          "guests": guests,
@@ -294,7 +337,7 @@ index 4e30d95..f878096 100644
      })
  }
  
-@@ -523,6 +702,30 @@ pub(crate) fn clipboard_to_guests(seam: &mut Admission, settings: &Settings, tex
+@@ -523,6 +703,30 @@ pub(crate) fn clipboard_to_guests(seam: &mut Admission, settings: &Settings, tex
      );
  }
  
@@ -325,7 +368,7 @@ index 4e30d95..f878096 100644
  /// Tell every guest what changed about the capture, if anything did.
  ///
  /// **Nobody asked, and that is the point.** A reader asks after it acts, so a
-@@ -667,6 +870,14 @@ fn number(value: f32) -> f32 {
+@@ -667,6 +871,14 @@ fn number(value: f32) -> f32 {
      if value.is_finite() { value } else { 0.0 }
  }
  
@@ -340,7 +383,7 @@ index 4e30d95..f878096 100644
  /// A stream that never ran, which is every field zero including the round trip.
  ///
  /// **Not `block` with a zeroed channel.** A stream this host never opened has
-@@ -1165,6 +1376,22 @@ mod tests {
+@@ -1165,6 +1377,22 @@ mod tests {
          }
      }
  
@@ -363,7 +406,7 @@ index 4e30d95..f878096 100644
      /// **A panel told the startup value shows a change that never happened.**
      /// The rate, the frame rate and the repeated-picture permission are live,
      /// so a guest may have moved one a moment ago; describing from the
-@@ -1554,6 +1781,164 @@ mod tests {
+@@ -1554,6 +1782,164 @@ mod tests {
          assert_eq!(asked_fps(&parsed, 90, 0), 144);
      }
  
@@ -528,7 +571,7 @@ index 4e30d95..f878096 100644
      /// A body for a language this host does not speak is reported as
      /// unhandled rather than swallowed.
      #[test]
-@@ -1571,21 +1956,58 @@ mod tests {
+@@ -1571,21 +1957,58 @@ mod tests {
              servers: Vec::new(),
              stream: None,
          });
@@ -649,7 +692,7 @@ index 4d4d708..f52db31 100644
  
      #[test]
 diff --git a/crates/daemon/src/channel.rs b/crates/daemon/src/channel.rs
-index 5733bb7..b1e3991 100644
+index 5733bb7..29f49de 100644
 --- a/crates/daemon/src/channel.rs
 +++ b/crates/daemon/src/channel.rs
 @@ -34,7 +34,7 @@ const VERSION: u64 = 1;
@@ -661,7 +704,54 @@ index 5733bb7..b1e3991 100644
  
  /// How long a connection has to say what it is.
  ///
-@@ -503,6 +503,35 @@ pub(crate) fn is_config(body: &[u8]) -> Option<Vec<u8>> {
+@@ -46,9 +46,9 @@ const HELLO_MS: u64 = 5_000;
+ /// How many session-side programs may be connected at once.
+ ///
+ /// A helper and a tray, and room for a replacement arriving before its
+-/// predecessor's socket closes. **Bounded because any local user may connect**
+-/// (docs/07-platforms.md section 5.1): without a cap, one that opens
+-/// connections in a loop costs a thread each.
++/// predecessor's socket closes. **Bounded although the socket admits any local
++/// user** (docs/07-platforms.md section 5.1): a connection refused at hello
++/// still costs a thread, so one that opens them in a loop is capped.
+ const CONNECTIONS: usize = 8;
+ 
+ static STOP_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+@@ -103,6 +103,18 @@ pub(crate) fn may_control(peer: Peer) -> bool {
+     may_stop(peer, crate::seat::active_uid(), unsafe { libc::getuid() })
+ }
+ 
++/// Whether a connection that announced this role may go on to act.
++///
++/// **Both roles act for the operator at the seat.** A helper speaks for the
++/// session and a tray acts on the host, and either is the person at the
++/// keyboard or root; the socket's mode admits anyone to ask, and this is where
++/// the protocol says no (docs/07-platforms.md section 5.1).
++fn may_admit(role: Role, peer: Peer, active_uid: Option<u32>, service_uid: u32) -> bool {
++    match role {
++        Role::Helper | Role::Tray => may_stop(peer, active_uid, service_uid),
++    }
++}
++
+ /// The kernel-authenticated local operator may stop the already privileged
+ /// service without another password prompt. Wait for its socket to close,
+ /// so a successful return means hosting has actually ended.
+@@ -268,10 +280,10 @@ pub(crate) fn listen() {
+ 
+ /// Bind the socket, replacing whatever a previous run left there.
+ ///
+-/// **World-writable, deliberately.** Any local user may connect, which is a
+-/// deferral with its cost written down rather than a position
+-/// (docs/07-platforms.md section 5.1); a mode that said otherwise here would
+-/// be an authorisation scheme hidden in a file permission.
++/// **World-writable, deliberately.** Any local user may open the socket; the
++/// protocol then admits only root or the active operator's uid
++/// (docs/07-platforms.md section 5.1). Authorisation lives in the greeting
++/// rather than in a file mode that could drift from it.
+ fn bind(path: &str) -> std::io::Result<UnixListener> {
+     if let Some(parent) = std::path::Path::new(path).parent() {
+         std::fs::create_dir_all(parent)?;
+@@ -503,6 +515,35 @@ pub(crate) fn is_config(body: &[u8]) -> Option<Vec<u8>> {
      Some(config.to_string().into_bytes())
  }
  
@@ -697,7 +787,28 @@ index 5733bb7..b1e3991 100644
  /// The state a frame carries, as the service described it.
  pub(crate) fn is_state(body: &[u8]) -> Option<serde_json::Value> {
      serde_json::from_slice::<serde_json::Value>(body)
-@@ -933,6 +962,38 @@ pub(crate) fn is_clipboard(body: &[u8]) -> Option<String> {
+@@ -539,9 +580,18 @@ fn serve(mut stream: UnixStream) {
+     let Some(greeting) = greet(&mut stream) else {
+         return;
+     };
+-    if greeting.role == Role::Tray && !may_control(greeting.peer) {
++    if !may_admit(
++        greeting.role,
++        greeting.peer,
++        crate::seat::active_uid(),
++        unsafe {
++            // SAFETY: reading the identity of this service's own process.
++            libc::getuid()
++        },
++    ) {
+         lowlat_common::log_warn!(
+-            "channel: unauthorized tray refused, uid={}",
++            "channel: unauthorized {} refused, uid={}",
++            greeting.role.name(),
+             greeting.peer.uid
+         );
+         return;
+@@ -933,6 +983,38 @@ pub(crate) fn is_clipboard(body: &[u8]) -> Option<String> {
          .map(str::to_owned)
  }
  
@@ -736,7 +847,33 @@ index 5733bb7..b1e3991 100644
  /// The layout a frame carries, as the session laid it out.
  ///
  /// **Every field is optional on the way in as it is on the way out.** A
-@@ -1646,4 +1707,75 @@ mod tests {
+@@ -1105,6 +1187,25 @@ mod tests {
+         assert!(!super::may_stop(peer(1000), None, 0));
+         assert!(super::may_stop(peer(1000), None, 1000));
+     }
++
++    /// **A helper is gated exactly like a tray.** Both speak for the operator
++    /// at the seat, so a connection from another uid is refused before it can
++    /// say anything, whether it announced a helper or a tray.
++    #[test]
++    fn only_root_or_the_active_operator_may_connect_as_either_role() {
++        let peer = |uid| super::Peer {
++            pid: 1,
++            uid,
++            gid: uid,
++        };
++        for role in [super::Role::Helper, super::Role::Tray] {
++            assert!(super::may_admit(role, peer(0), Some(1000), 0));
++            assert!(super::may_admit(role, peer(1000), Some(1000), 0));
++            assert!(!super::may_admit(role, peer(1001), Some(1000), 0));
++            assert!(!super::may_admit(role, peer(1000), None, 0));
++            assert!(super::may_admit(role, peer(1000), None, 1000));
++        }
++    }
+     use super::*;
+ 
+     fn pair() -> (UnixStream, UnixStream) {
+@@ -1646,4 +1747,75 @@ mod tests {
          write_frame(&mut a, b"{not json").expect("written");
          assert!(greet(&mut b).is_none());
      }
@@ -1061,10 +1198,10 @@ index f78641a..1154c05 100644
          let mut dialog = match std::process::Command::new("/usr/bin/zenity")
 diff --git a/crates/daemon/src/share.rs b/crates/daemon/src/share.rs
 new file mode 100644
-index 0000000..96170de
+index 0000000..aeec335
 --- /dev/null
 +++ b/crates/daemon/src/share.rs
-@@ -0,0 +1,465 @@
+@@ -0,0 +1,455 @@
 +//! The invitation link, and the secret that makes it work.
 +//!
 +//! **A host that advertises a secret is invite-only.** The service lists the
@@ -1096,21 +1233,11 @@ index 0000000..96170de
 +const SECRET_LEN: usize = 8;
 +
 +/// The invitation state: whether it is offered, for which peer, and the secret.
-+#[derive(Debug, Clone, PartialEq, Eq)]
++#[derive(Debug, Clone, Default, PartialEq, Eq)]
 +pub(crate) struct Share {
 +    pub(crate) enabled: bool,
 +    pub(crate) peer: String,
 +    pub(crate) secret: String,
-+}
-+
-+impl Default for Share {
-+    fn default() -> Self {
-+        Self {
-+            enabled: false,
-+            peer: String::new(),
-+            secret: String::new(),
-+        }
-+    }
 +}
 +
 +impl Share {
@@ -1463,7 +1590,10 @@ index 0000000..96170de
 +        assert_eq!(Share::load_from(&path), share);
 +
 +        // And the file is private to its owner.
-+        let mode = std::fs::metadata(&path).expect("metadata").permissions().mode();
++        let mode = std::fs::metadata(&path)
++            .expect("metadata")
++            .permissions()
++            .mode();
 +        assert_eq!(mode & 0o777, 0o600, "mode {mode:o}");
 +
 +        let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
@@ -1482,11 +1612,8 @@ index 0000000..96170de
 +
 +        // Enabled but with a secret that cannot be advertised is disabled.
 +        let stale = scratch("stale");
-+        std::fs::write(
-+            &stale,
-+            br#"{"enabled":true,"peer":"4242","secret":"nope"}"#,
-+        )
-+        .expect("write");
++        std::fs::write(&stale, br#"{"enabled":true,"peer":"4242","secret":"nope"}"#)
++            .expect("write");
 +        assert_eq!(Share::load_from(&stale), Share::default());
 +
 +        for path in [&broken, &stale] {
@@ -1530,6 +1657,89 @@ index 0000000..96170de
 +        }
 +    }
 +}
+diff --git a/docs/07-platforms.md b/docs/07-platforms.md
+index 012cec8..df71101 100644
+--- a/docs/07-platforms.md
++++ b/docs/07-platforms.md
+@@ -463,9 +463,9 @@ something does.
+ **It is one channel with two roles, not two channels.** The tray needs the same two directions
+ the helper does -- state pushed as it changes, and questions that get one answer -- so it
+ speaks the same framing and announces its role in the first frame. What differs between the
+-two is authorisation rather than transport, and that difference is the whole of it: a helper
+-makes statements about its own session and is trusted with exactly that, while a tray acts on
+-the host, and kicking a guest is not something any local user may do.
++two is what each may do rather than transport: a helper makes statements about its own session
++and is trusted with exactly that, while a tray acts on the host. Both are admitted only for root
++or the uid of the active seat, so kicking a guest is not something any local user may do.
+ 
+ #### What it is for
+ 
+@@ -582,10 +582,11 @@ the ceiling those carry.
+ 
+ #### Who may connect, and where
+ 
+-The socket is reachable by local accounts, but a tray must authenticate with
+-kernel peer credentials as root or the active desktop account before receiving
+-state. Each control action is checked again because the desktop owner may have
+-changed since connection. Helpers report only about their own UID.
++The socket is reachable by local accounts, but a tray or a helper must
++authenticate with kernel peer credentials as root or the active desktop account
++before receiving state or reporting. Each control action is checked again
++because the desktop owner may have changed since connection. Helpers report
++only about their own UID.
+ 
+ Guest permissions come from the authenticated signaling offer. The machine owner
+ and peers with `skip_approval` connect directly. Other peers wait for a local
+@@ -876,7 +877,7 @@ None of this reaches the protocol core, the IO shell's logic, or the public API.
+ | framebuffer export, classic module of the second vendor | open, not run here, off the path |
+ | virtual display | open: the software virtual driver is absent from this kernel |
+ | audio capture surface | **closed**: the session's sound server, reached over its own socket, no helper (§7) |
+-| local channel authorisation | **deferred**: any local user may act, credentials are recorded, and the criterion is one comparison when it is wanted (§5.1) |
++| local channel authorisation | **closed**: tray and helper connections are refused unless root or the active seat's uid; the socket stays 0666 and authorisation is in the greeting (§5.1) |
+ 
+ Six of the ten were closed by one probe, run before Phase 0 rather than at Phase 9. A second
+ run of the same probe on different hardware closed the seventh (§3.2), and the first run of the
+diff --git a/docs/impl-plan.md b/docs/impl-plan.md
+index f7227f9..77d4169 100644
+--- a/docs/impl-plan.md
++++ b/docs/impl-plan.md
+@@ -1678,11 +1678,12 @@ and deciding its shape without one of its two customers in front of it.
+   an ownership held for as long as the selection is, not a value written once. **One desktop's
+   mechanism so far**, announced through the capability, so a session that has none says so and
+   the service answers the honest way rather than waiting.
+-- [x] **The peer's credentials read and recorded on every connection**, and one place where a
+-  criterion would go. **Which credential authorises a host action is deferred**: any local user
+-  may act, and [07 §5.1](07-platforms.md) names what that costs. *The place exists where a
+-  connection announces its role, and since 2026-09-11 a kick and a change to the stream both
+-  carry the connection's pid and uid on the line that records them.*
++- [x] **The peer's credentials read and recorded on every connection**, and the criterion applied
++  where a connection announces its role. **Root or the uid of the active seat may connect as
++  either role**: a helper or tray from any other local user is refused at hello, and
++  [07 §5.1](07-platforms.md) states it. *The place exists where a connection announces its role,
++  and since 2026-09-11 a kick and a change to the stream both carry the connection's pid and uid
++  on the line that records them.*
+ - [x] **The tray over the same socket, announcing the other role.** Built 2026-09-11 as
+   `lowlatd tray`, a third role of the one binary, because the desktop draws it: a status
+   notifier item on the session bus, no toolkit linked, so the reason it was to be a separate
+@@ -1719,11 +1720,13 @@ and deciding its shape without one of its two customers in front of it.
+    2026-09-11 against the running service, each connect and each departure on the log, the
+    watcher's item list back to what it was; as with item 2, a run with a guest seated is owed.*
+ 4. **A host action names who asked for it.** The connection's credentials appear on the line
+-   that records a kick or a settings change, so it can be attributed. Authorising on them is
+-   deferred and the criterion is not built ([07 §5.1](07-platforms.md)). *Passed 2026-09-11:
+-   a rate change and a kick clicked over the bus each landed as one line naming the tray's pid
+-   and uid; then from the panel with a stock client seated, the rate change reached the live
+-   stream and the kick ended the client with the status it renders as kicked.*
++   that records a kick or a settings change, so it can be attributed. **The criterion is built**
++   ([07 §5.1](07-platforms.md)): a tray or helper whose uid is neither root's nor the active
++   seat's is refused at hello, and the credentials remain on the line that records the action.
++   *Passed 2026-09-11: a rate change and a kick clicked over the bus each landed as one line
++   naming the tray's pid and uid; then from the panel with a stock client seated, the rate
++   change reached the live stream and the kick ended the client with the status it renders as
++   kicked.*
+ 5. **The session role cannot be selected by a flag** appearing anywhere in the command line,
+    only by the first argument. *Named regression test: it is a privilege boundary, not a parsing
+    preference.*
 diff --git a/packaging/lowlatd.env b/packaging/lowlatd.env
 index adabbfd..b526ec3 100644
 --- a/packaging/lowlatd.env
