@@ -27,6 +27,8 @@ from host_channel import Channel
 DEVICES = (("gamepad", 0), ("keyboard", 1), ("mouse", 2))
 DEVICE_NAMES = {"gamepad": "Gamepad", "keyboard": "Teclado", "mouse": "Mouse"}
 BITRATES = (5, 10, 20, 50)
+CHAT_MAX_LINES = 200
+CHAT_ENTRY_LIMIT = 1000
 
 CSS = b"""
 window { background: #141418; color: #ececf1; }
@@ -59,11 +61,72 @@ button.toggle:checked { background: #8b5cf6; border-color: #8b5cf6; color: #ffff
 .metric { background: #17171d; border-radius: 10px; padding: 8px 10px; }
 .metric-value { font-weight: 700; font-size: 15px; }
 .metric-label { color: #8b8b98; font-size: 11px; }
+.chat-scroll { background: #17171d; border: 1px solid #2a2a34; border-radius: 8px; }
+textview.chat-view, textview.chat-view text { background: #17171d; color: #e6e6ec; font-family: monospace; font-size: 12px; }
 .toast { background: #2a2a34; border: 1px solid #34343f; border-radius: 10px; padding: 10px 14px; }
 .empty-icon { font-size: 34px; color: #4a4a58; }
 switch { background: #26262f; }
 entry, spinbutton, combobox button { background: #17171d; border: 1px solid #34343f; border-radius: 8px; color: #ececf1; }
 """
+
+
+def chat_stamp(ts):
+    """Hora local da mensagem; texto de horário nunca vira markup."""
+    try:
+        return time.strftime("%H:%M", time.localtime(float(ts)))
+    except (TypeError, ValueError, OverflowError, OSError):
+        return "--:--"
+
+
+def chat_line(message):
+    """Uma linha do chat em texto puro: `[HH:MM] Nome: texto`."""
+    if not isinstance(message, dict):
+        return ""
+    guest = message.get("guest")
+    if guest is None:
+        name = "Host"
+    else:
+        name = message.get("name")
+        if not isinstance(name, str) or not name.strip():
+            name = f"Convidado {guest}"
+        name = name.replace("\r", " ").replace("\n", " ").strip()
+    text = message.get("text")
+    if not isinstance(text, str):
+        text = ""
+    # Uma mensagem é uma linha só; quebras vindas do peer não quebram o formato.
+    text = text.replace("\r", " ").replace("\n", " ")
+    return f"[{chat_stamp(message.get('ts'))}] {name}: {text}"
+
+
+def chat_plan(messages, last_seq):
+    """Decide como atualizar a lista a partir do ring do host.
+
+    Retorna (modo, mensagens_novas, novo_ultimo_seq), com modo em
+    unavailable/clear/keep/append/rebuild. O ring chega do mais antigo para o
+    mais novo; `last_seq` é o último seq já mostrado pelo painel.
+    """
+    if not isinstance(messages, list):
+        return ("unavailable", [], None)
+    valid = [
+        m for m in messages
+        if isinstance(m, dict)
+        and isinstance(m.get("seq"), int)
+        and not isinstance(m.get("seq"), bool)
+    ]
+    if not valid:
+        return ("clear", [], None)
+    newest = valid[-1]["seq"]
+    if last_seq is None:
+        return ("rebuild", valid, newest)
+    if newest == last_seq:
+        return ("keep", [], last_seq)
+    if newest < last_seq:
+        return ("rebuild", valid, newest)
+    fresh = [m for m in valid if m["seq"] > last_seq]
+    # Um buraco (o ring descartou linhas que o painel não viu) pede reconstrução.
+    if not fresh or fresh[0]["seq"] != last_seq + 1:
+        return ("rebuild", valid, newest)
+    return ("append", fresh, newest)
 
 
 def approval_path():
@@ -191,6 +254,9 @@ class App(Gtk.Application):
         self.background = "--background" in sys.argv
         self.toast_timer = None
         self.copy_timer = None
+        self.chat_last_seq = None
+        self.chat_supported = False
+        self.chat_notice = None
         self.connect("activate", self.activate_ui)
 
     # ---------- construcao ----------
@@ -402,6 +468,38 @@ class App(Gtk.Application):
         self.share_copy = self.button(share_card, "Copiar link", self.copy_share_link)
         self.share_note = self.label(share_card, "", "muted")
 
+        chat_card = self.card(box)
+        self.section(chat_card, "CHAT")
+        self.chat_scroll = Gtk.ScrolledWindow()
+        self.chat_scroll.get_style_context().add_class("chat-scroll")
+        self.chat_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.chat_scroll.set_size_request(-1, 140)
+        self.chat_view = Gtk.TextView()
+        self.chat_view.get_style_context().add_class("chat-view")
+        self.chat_view.set_editable(False)
+        self.chat_view.set_cursor_visible(False)
+        self.chat_view.set_monospace(True)
+        self.chat_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self.chat_view.set_left_margin(8)
+        self.chat_view.set_right_margin(8)
+        self.chat_view.set_top_margin(6)
+        self.chat_view.set_bottom_margin(6)
+        self.chat_scroll.add(self.chat_view)
+        chat_card.pack_start(self.chat_scroll, False, False, 0)
+
+        chat_row = Gtk.Box(spacing=8)
+        self.chat_entry = Gtk.Entry()
+        self.chat_entry.set_placeholder_text("Mensagem para todos…")
+        self.chat_entry.set_max_length(CHAT_ENTRY_LIMIT)
+        self.chat_entry.set_hexpand(True)
+        self.chat_entry.set_sensitive(False)
+        self.chat_entry.connect("changed", self.chat_changed)
+        self.chat_entry.connect("activate", lambda *_: self.send_chat())
+        chat_row.pack_start(self.chat_entry, True, True, 0)
+        self.chat_send = self.button(chat_row, "Enviar", self.send_chat, cls="primary")
+        self.chat_send.set_sensitive(False)
+        chat_card.pack_start(chat_row, False, False, 0)
+
         actions = self.card(box)
         self.section(actions, "OUTRAS AÇÕES")
         self.button(actions, "Abrir cliente Parsec", self.open_parsec)
@@ -601,6 +699,98 @@ class App(Gtk.Application):
                 "Compartilhamento desligado — convidados precisam ser amigos"
                 if not enabled else "Ligado, mas o host ainda não forneceu um link."
             )
+
+    # ---------- chat ----------
+    def chat_changed(self, _entry):
+        self.chat_send.set_sensitive(
+            self.chat_supported and bool(self.chat_entry.get_text().strip())
+        )
+
+    def send_chat(self):
+        if not self.chat_supported:
+            return
+        text = self.chat_entry.get_text().strip()
+        if not text:
+            return
+        # Sem eco local: a linha só aparece quando volta no estado do host.
+        try:
+            self.channel.request({"chat": {"text": text}})
+        except (OSError, ValueError) as error:
+            self.tell(str(error))
+            return
+        self.chat_entry.set_text("")
+
+    def chat_at_end(self):
+        adj = self.chat_scroll.get_vadjustment()
+        return adj.get_value() + adj.get_page_size() >= adj.get_upper() - 4.0
+
+    def chat_scroll_to_end(self):
+        GLib.idle_add(self.chat_scroll_end_idle)
+
+    def chat_scroll_end_idle(self):
+        adj = self.chat_scroll.get_vadjustment()
+        adj.set_value(max(0.0, adj.get_upper() - adj.get_page_size()))
+        return False
+
+    def trim_chat(self):
+        buffer = self.chat_view.get_buffer()
+        excess = buffer.get_line_count() - CHAT_MAX_LINES
+        if excess > 0:
+            buffer.delete(buffer.get_start_iter(), buffer.get_iter_at_line(excess))
+
+    def set_chat_lines(self, lines):
+        lines = [line for line in lines if line][-CHAT_MAX_LINES:]
+        at_end = self.chat_at_end()
+        self.chat_view.get_buffer().set_text("\n".join(lines))
+        if lines and at_end:
+            self.chat_scroll_to_end()
+
+    def append_chat_lines(self, lines):
+        lines = [line for line in lines if line]
+        if not lines:
+            return
+        buffer = self.chat_view.get_buffer()
+        at_end = self.chat_at_end()
+        for line in lines:
+            if buffer.get_char_count():
+                buffer.insert(buffer.get_end_iter(), "\n")
+            buffer.insert(buffer.get_end_iter(), line)
+        self.trim_chat()
+        if at_end:
+            self.chat_scroll_to_end()
+
+    def render_chat(self, online, state):
+        """Anexa só as linhas novas; o render roda a cada frame de estado."""
+        messages = state.get("messages") if isinstance(state, dict) else None
+        mode, fresh, newest = chat_plan(messages, self.chat_last_seq)
+        if mode == "unavailable":
+            self.chat_supported = False
+            self.chat_last_seq = None
+            self.chat_entry.set_sensitive(False)
+            self.chat_send.set_sensitive(False)
+            notice = (
+                "Chat indisponível: instale o lowlatd com suporte a chat"
+                if online else "Inicie o host para conversar."
+            )
+            if self.chat_notice != notice:
+                self.chat_notice = notice
+                self.chat_view.get_buffer().set_text(notice)
+            return
+        self.chat_supported = True
+        self.chat_notice = None
+        self.chat_entry.set_sensitive(True)
+        if mode == "clear":
+            self.chat_last_seq = None
+            buffer = self.chat_view.get_buffer()
+            if buffer.get_char_count():
+                buffer.set_text("")
+        elif mode == "rebuild":
+            self.set_chat_lines([chat_line(m) for m in fresh])
+            self.chat_last_seq = newest
+        elif mode == "append":
+            self.append_chat_lines([chat_line(m) for m in fresh])
+            self.chat_last_seq = newest
+        self.chat_changed(self.chat_entry)
 
     # ---------- pagina de configuracoes ----------
     def settings_page(self):
@@ -961,6 +1151,7 @@ class App(Gtk.Application):
                 style.remove_class("primary")
 
         self.render_share(online, state)
+        self.render_chat(online, state)
 
         # O estado chega ~20x/s por causa das latencias: reconstruir widgets
         # a cada frame piscaria a lista. So troca a estrutura quando ela muda.
