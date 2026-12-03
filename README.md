@@ -70,6 +70,28 @@ Ctrl+F1 { spawn "lowlat-approve"; }
 **O instalador não mexe na sua config do Niri** — a linha acima é adicionada por
 você.
 
+## Permissões por convidado
+
+Cada convidado tem três permissões independentes — **Gamepad**, **Teclado** e
+**Mouse** —, controladas pelos toggles no cartão do convidado. O padrão é
+`true/true/true`. O painel envia
+`{"permission":{"guest":N,"device":0|1|2}}` (0 = gamepad, 1 = teclado,
+2 = mouse); o host confirma no estado, e o toggle é reconstruído a partir de
+`state.guests[].gamepad/keyboard/mouse`.
+
+- **Somente durante a sessão.** As permissões não são persistidas: reiniciar o
+  `lowlatd` devolve todas ao padrão `true/true/true`.
+- **Convidado novo herda as flags do signaling** (`admission.rs:1066`). Não há
+  persistência por identidade; vale o que a oferta autenticada do convidado
+  trouxe.
+
+> Validated end to end with a stock client on 2026-12-03: the panel's guest
+> permission toggles took effect on the guest.
+
+O teste exercitou os toggles de permissão com um convidado real usando o
+cliente stock; esta nota não afirma que os três dispositivos foram alternados
+individualmente.
+
 ## Dependências verificadas
 
 Comum: `git`, `cargo`, `rustc` ≥ 1.88, compilador C (`cc`/`gcc`), `python3`,
