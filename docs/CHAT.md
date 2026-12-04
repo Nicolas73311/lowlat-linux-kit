@@ -104,17 +104,19 @@ socket e pertencer ao uid atual. Arquivo comum, symlink ou socket de outro
 usuário é recusado. O servidor também confere o `SO_PEERCRED` de cada cliente
 antes de aceitar um comando.
 
-Se o `XDG_RUNTIME_DIR` estiver ausente ou vazio, o socket cai em
-`/tmp/lowlat-chat-overlay-<uid>.sock`; o arquivo de status cai em
-`/tmp/lowlat-chat-overlay-<uid>.log`. Se `XDG_RUNTIME_DIR` estiver definido mas
-o diretório não existir, a abertura falha com erro claro (o overlay não cria
-diretórios).
+O `XDG_RUNTIME_DIR` é obrigatório. Se estiver ausente ou vazio, `--show`,
+`--toggle` e `--quit` falham com mensagem clara
+(“XDG_RUNTIME_DIR não definido; execute dentro da sessão gráfica”). Se estiver
+definido mas o diretório não existir, a abertura falha com erro claro (o
+overlay não cria diretórios). Não há fallback para `/tmp`.
 
 O `--toggle` inicia o filho destacado com o stderr em
 `$XDG_RUNTIME_DIR/lowlat-chat-overlay.log` (modo `0600`, truncado a cada
 início). Se o filho não conseguir abrir o socket, o pai mostra a última linha
-desse arquivo no stderr. O arquivo recebe apenas erros de inicialização, nunca
-mensagens do chat.
+desse arquivo no stderr. O stderr do filho fica aberto enquanto o overlay
+viver, então avisos e tracebacks de runtime também podem cair nesse arquivo;
+mensagens do chat nunca são escritas nele. O leitor lê apenas o fim do
+arquivo, com limite de tamanho e sem seguir symlink.
 
 Atalho sugerido no Niri, em `~/.config/niri/config/keybinds.kdl` (adicione você
 mesmo; o instalador não edita a sua configuração):

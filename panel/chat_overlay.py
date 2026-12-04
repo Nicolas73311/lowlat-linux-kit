@@ -50,23 +50,22 @@ class UnsafeSocket(OverlayError):
 
 def _runtime_dir(environ=None):
     environ = os.environ if environ is None else environ
-    return environ.get("XDG_RUNTIME_DIR") if environ else None
+    runtime = environ.get("XDG_RUNTIME_DIR") if environ else None
+    if not runtime:
+        raise OverlayError(
+            "XDG_RUNTIME_DIR não definido; execute dentro da sessão gráfica"
+        )
+    return runtime
 
 
 def socket_path(environ=None):
-    """Socket de controle no runtime do usuário; `/tmp` só sem XDG."""
-    runtime = _runtime_dir(environ)
-    if runtime:
-        return os.path.join(runtime, SOCKET_NAME)
-    return f"/tmp/lowlat-chat-overlay-{os.getuid()}.sock"
+    """Socket de controle no runtime do usuário; XDG_RUNTIME_DIR é obrigatório."""
+    return os.path.join(_runtime_dir(environ), SOCKET_NAME)
 
 
 def status_path(environ=None):
-    """Arquivo de status do filho destacado; mesmo diretório do socket."""
-    runtime = _runtime_dir(environ)
-    if runtime:
-        return os.path.join(runtime, STATUS_NAME)
-    return f"/tmp/lowlat-chat-overlay-{os.getuid()}.log"
+    """Arquivo de status do filho destacado no runtime do usuário."""
+    return os.path.join(_runtime_dir(environ), STATUS_NAME)
 
 
 def _socket_node(path):
@@ -75,6 +74,10 @@ def _socket_node(path):
         st = os.lstat(path)
     except FileNotFoundError:
         return None
+    except OSError as exc:
+        raise OverlayError(
+            f"não foi possível inspecionar {path}: {exc}"
+        ) from exc
     if not stat.S_ISSOCK(st.st_mode):
         raise UnsafeSocket(
             f"{path} existe e não é um socket do usuário; recusando"
@@ -232,11 +235,16 @@ def _open_status(path):
         st = os.lstat(path)
     except FileNotFoundError:
         st = None
+    except OSError as exc:
+        raise OverlayError(
+            f"não foi possível inspecionar {path}: {exc}"
+        ) from exc
     if st is not None and (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()):
         raise OverlayError(
             f"{path} não é um arquivo de status do usuário; recusando"
         )
-    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    flags = (os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NONBLOCK
+             | getattr(os, "O_NOFOLLOW", 0))
     fd = os.open(path, flags, 0o600)
     try:
         st = os.fstat(fd)
@@ -256,12 +264,35 @@ def _open_status(path):
     return fd
 
 
-def _last_status_line(path):
+def _last_status_line(path, limit=4096):
+    """Lê só o fim do status, sem seguir symlink e sem seguir o dono errado."""
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            lines = [line.strip() for line in fh if line.strip()]
+        fd = os.open(path, flags)
     except OSError:
         return ""
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            return ""
+        size = min(st.st_size, limit)
+        if size <= 0:
+            return ""
+        os.lseek(fd, st.st_size - size, os.SEEK_SET)
+        chunks = []
+        remaining = size
+        while remaining > 0:
+            part = os.read(fd, remaining)
+            if not part:
+                break
+            chunks.append(part)
+            remaining -= len(part)
+    except OSError:
+        return ""
+    finally:
+        os.close(fd)
+    text = b"".join(chunks).decode("utf-8", errors="replace")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
     return lines[-1] if lines else ""
 
 
@@ -541,12 +572,10 @@ class _Overlay:
 
 def run_overlay(path=None, margin=MARGIN):
     try:
-        Gtk, Gdk, GLib, GtkLayerShell, cairo = load_gtk()
+        path = path or socket_path()
     except OverlayError as exc:
         sys.stderr.write(f"erro: {exc}\n")
         return 2
-
-    path = path or socket_path()
     try:
         control = _create_control_socket(path)
     except AlreadyRunning as exc:
@@ -557,6 +586,17 @@ def run_overlay(path=None, margin=MARGIN):
         return 2
     except OSError as exc:
         sys.stderr.write(f"erro: não foi possível abrir {path}: {exc}\n")
+        return 2
+
+    try:
+        Gtk, Gdk, GLib, GtkLayerShell, cairo = load_gtk()
+    except OverlayError as exc:
+        control.close()
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        sys.stderr.write(f"erro: {exc}\n")
         return 2
 
     try:

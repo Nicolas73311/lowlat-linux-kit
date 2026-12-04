@@ -19,6 +19,7 @@ from chat_overlay import (
     _last_status_line,
     _open_status,
     _serve_control,
+    _socket_node,
     _wait_startup,
     clip_line,
     format_messages,
@@ -152,13 +153,37 @@ def test_socket_path_uses_xdg_runtime_dir():
     )
 
 
-def test_socket_path_falls_back_to_tmp_without_xdg():
-    expected = f"/tmp/lowlat-chat-overlay-{os.getuid()}.sock"
-    expected_status = f"/tmp/lowlat-chat-overlay-{os.getuid()}.log"
-    assert socket_path({}) == expected
-    assert socket_path({"XDG_RUNTIME_DIR": ""}) == expected
-    assert status_path({}) == expected_status
-    assert status_path({"XDG_RUNTIME_DIR": ""}) == expected_status
+def test_socket_path_requires_xdg_runtime_dir():
+    for env in ({}, {"XDG_RUNTIME_DIR": ""}):
+        with pytest.raises(OverlayError, match="XDG_RUNTIME_DIR"):
+            socket_path(env)
+        with pytest.raises(OverlayError, match="XDG_RUNTIME_DIR"):
+            status_path(env)
+
+
+def test_socket_node_wraps_inspection_errors(tmp_path):
+    bad = tmp_path / "regular"
+    bad.write_text("x")
+    with pytest.raises(OverlayError, match="não foi possível inspecionar"):
+        _socket_node(str(bad / "socket"))
+
+
+@pytest.mark.parametrize("argv", [["--show"], ["--toggle"], ["--quit"]])
+def test_main_without_xdg_fails_cleanly(argv, monkeypatch, capsys):
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    assert chat_overlay.main(argv) == 2
+    err = capsys.readouterr().err
+    assert "XDG_RUNTIME_DIR" in err
+    assert "Traceback" not in err
+
+
+@pytest.mark.parametrize("argv", [["--show"], ["--toggle"], ["--quit"]])
+def test_main_with_invalid_xdg_fails_cleanly(argv, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", "/etc/passwd")
+    assert chat_overlay.main(argv) == 2
+    err = capsys.readouterr().err
+    assert "não foi possível inspecionar" in err
+    assert "Traceback" not in err
 
 
 def test_parse_args_actions():
@@ -413,11 +438,43 @@ def test_open_status_refuses_symlink(tmp_path):
         _open_status(str(path))
 
 
+def test_open_status_uses_nonblock_trunc_and_nofollow(tmp_path, monkeypatch):
+    seen = []
+    real_open = os.open
+
+    def spy(path, flags, mode=0o777):
+        seen.append(flags)
+        return real_open(path, flags, mode)
+
+    monkeypatch.setattr(chat_overlay.os, "open", spy)
+    fd = _open_status(str(tmp_path / "status.log"))
+    os.close(fd)
+    flags = seen[0]
+    assert flags & os.O_NONBLOCK
+    assert flags & os.O_TRUNC
+    if hasattr(os, "O_NOFOLLOW"):
+        assert flags & os.O_NOFOLLOW
+
+
 def test_last_status_line_reads_last_nonempty_line(tmp_path):
     path = tmp_path / "status.log"
     path.write_text("primeira\n\nerro final\n")
     assert _last_status_line(str(path)) == "erro final"
     assert _last_status_line(str(tmp_path / "missing.log")) == ""
+
+
+def test_last_status_line_refuses_symlink(tmp_path):
+    target = tmp_path / "target"
+    target.write_text("erro\n")
+    path = tmp_path / "status.log"
+    os.symlink(str(target), path)
+    assert _last_status_line(str(path)) == ""
+
+
+def test_last_status_line_reads_only_the_tail(tmp_path):
+    path = tmp_path / "status.log"
+    path.write_text("inicio\n" + "x" * 5000 + "\nfim\n")
+    assert _last_status_line(str(path), limit=64) == "fim"
 
 
 def test_wait_startup_reports_child_error(tmp_path):
