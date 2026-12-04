@@ -172,6 +172,36 @@ def test_parse_args_actions():
         parse_args(["--nada"])
 
 
+def test_parse_args_margin_is_non_negative_integer():
+    assert chat_overlay.MARGIN == 48
+    assert parse_args([]).margin == 48
+    assert parse_args(["--margin", "0"]).margin == 0
+    assert parse_args(["--margin", "64"]).margin == 64
+    with pytest.raises(SystemExit):
+        parse_args(["--margin", "-1"])
+    with pytest.raises(SystemExit):
+        parse_args(["--margin", "12.5"])
+    with pytest.raises(SystemExit):
+        parse_args(["--margin", "abc"])
+
+
+def test_spawn_show_passes_margin_to_child(tmp_path, monkeypatch):
+    captured = {}
+
+    class FakePopen:
+        def __init__(self, args, **kwargs):
+            captured["args"] = args
+
+    monkeypatch.setattr(chat_overlay.subprocess, "Popen", FakePopen)
+    fd = os.open(os.devnull, os.O_WRONLY)
+    monkeypatch.setattr(chat_overlay, "_open_status", lambda _path: fd)
+    status = str(tmp_path / "status.log")
+    proc, returned_status = chat_overlay.spawn_show(status=status, margin=64)
+    assert captured["args"][-3:] == ["--show", "--margin", "64"]
+    assert returned_status == status
+    assert proc is not None
+
+
 def test_send_command_delivers_one_line(tmp_path):
     path = str(tmp_path / "control.sock")
     server = FakeServer(path)

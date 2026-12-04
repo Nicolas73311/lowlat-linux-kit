@@ -73,14 +73,21 @@ panel→guest (a line sent from the panel reaches the guest's client).
 
 O overlay mostra as últimas mensagens do chat **sobre o jogo**, em texto puro,
 sem card, painel, moldura ou qualquer fundo. O texto é branco com contorno
-preto para legibilidade, alinhado à direita no canto superior direito. A
-janela é click-through (não recebe clique nem rolagem) e nunca rouba o foco do
-jogo.
+preto para legibilidade, alinhado à direita no canto superior direito, com
+recuo padrão de **48 px** em relação às bordas superior e direita. Um padding
+interno transparente de 10 px mantém o contorno do texto longe da borda da
+janela. A janela é click-through (não recebe clique nem rolagem), não reserva
+espaço (`exclusive_zone = -1`) e nunca rouba o foco do jogo.
 
 ```sh
-lowlat-chat-overlay --toggle   # liga se estiver desligado; desliga se estiver ligado
-lowlat-chat-overlay --quit     # encerra uma instância ativa
+lowlat-chat-overlay --toggle              # liga se estiver desligado; desliga se estiver ligado
+lowlat-chat-overlay --quit                # encerra uma instância ativa
+lowlat-chat-overlay --toggle --margin 64  # recuo maior, em pixels
 ```
+
+`--margin` aceita um inteiro maior ou igual a zero e vale para as bordas
+superior e direita; o padrão é 48. `--margin 0` remove o recuo da camada, mas
+o padding interno continua evitando que a sombra do texto seja cortada.
 
 O `--toggle` encerra o processo ao desligar (não deixa um tray oculto). O
 processo fala com o daemon como um tray e apenas lê `state.messages`; ele não

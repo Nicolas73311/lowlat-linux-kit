@@ -29,7 +29,8 @@ MAX_LINES = 8
 MAX_LINE_CHARS = 56
 MAX_CHARS = 64
 WIDTH = 460
-MARGIN = 32
+MARGIN = 48
+PADDING = 10
 QUIT_ACK_TIMEOUT = 1.0
 QUIT_SETTLE_TIMEOUT = 1.2
 STARTUP_TIMEOUT = 1.5
@@ -93,6 +94,17 @@ def _peer_uid(sock):
     return uid
 
 
+def non_negative_int(value):
+    """Valida --margin: inteiro em pixels, nunca negativo."""
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("margem deve ser um inteiro") from exc
+    if number < 0:
+        raise argparse.ArgumentTypeError("margem não pode ser negativa")
+    return number
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         prog="lowlat-chat-overlay",
@@ -105,6 +117,10 @@ def parse_args(argv=None):
                        help="encerra o overlay se estiver ativo; senão, inicia")
     group.add_argument("--quit", dest="action", action="store_const", const="quit",
                        help="encerra o overlay ativo")
+    parser.add_argument(
+        "--margin", type=non_negative_int, default=MARGIN, metavar="PX",
+        help=f"recuo superior/direito em pixels (padrão: {MARGIN})",
+    )
     parser.set_defaults(action="show")
     return parser.parse_args(argv)
 
@@ -281,7 +297,7 @@ def _wait_startup(proc, status, path, timeout=STARTUP_TIMEOUT):
     raise OverlayError(message or "overlay não abriu o socket de controle")
 
 
-def spawn_show(status=None):
+def spawn_show(status=None, margin=MARGIN):
     """Inicia uma instância `--show` destacada; erros vão para o status."""
     status = status or status_path()
     try:
@@ -292,7 +308,8 @@ def spawn_show(status=None):
         ) from exc
     try:
         proc = subprocess.Popen(
-            [sys.executable, os.path.abspath(__file__), "--show"],
+            [sys.executable, os.path.abspath(__file__), "--show",
+             "--margin", str(margin)],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=fd,
@@ -306,7 +323,7 @@ def spawn_show(status=None):
     return proc, status
 
 
-def toggle(path=None, spawn=None, preflight=None, stop=None):
+def toggle(path=None, spawn=None, preflight=None, stop=None, margin=MARGIN):
     """Alterna o overlay; retorna 'stopped' ou 'started'."""
     path = path or socket_path()
     if _socket_node(path) is not None:
@@ -314,7 +331,7 @@ def toggle(path=None, spawn=None, preflight=None, stop=None):
             return "stopped"
     if preflight is not None:
         preflight()
-    result = (spawn or spawn_show)()
+    result = (spawn or (lambda: spawn_show(margin=margin)))()
     if spawn is None:
         _wait_startup(result[0], result[1], path)
     return "started"
@@ -405,27 +422,28 @@ def load_gtk():
     return Gtk, Gdk, GLib, GtkLayerShell, cairo
 
 
-CSS = b"""
-window, window.background, box, label {
+CSS = f"""
+window, window.background, box, label {{
     background-color: transparent;
     background-image: none;
     border: none;
     box-shadow: none;
-}
-label.chat-overlay {
+}}
+label.chat-overlay {{
     color: #ffffff;
     font-family: monospace;
     font-size: 13px;
+    padding: {PADDING}px;
     text-shadow: 2px 0 0 #000000, -2px 0 0 #000000,
                  0 2px 0 #000000, 0 -2px 0 #000000,
                  1px 1px 0 #000000, -1px -1px 0 #000000,
                  1px -1px 0 #000000, -1px 1px 0 #000000;
-}
-"""
+}}
+""".encode()
 
 
 class _Overlay:
-    def __init__(self, Gtk, Gdk, GLib, GtkLayerShell, cairo):
+    def __init__(self, Gtk, Gdk, GLib, GtkLayerShell, cairo, margin=MARGIN):
         self.Gtk = Gtk
         self.Gdk = Gdk
         self.GLib = GLib
@@ -482,8 +500,8 @@ class _Overlay:
         GtkLayerShell.set_keyboard_mode(
             self.window, GtkLayerShell.KeyboardMode.NONE
         )
-        GtkLayerShell.set_margin(self.window, GtkLayerShell.Edge.TOP, MARGIN)
-        GtkLayerShell.set_margin(self.window, GtkLayerShell.Edge.RIGHT, MARGIN)
+        GtkLayerShell.set_margin(self.window, GtkLayerShell.Edge.TOP, margin)
+        GtkLayerShell.set_margin(self.window, GtkLayerShell.Edge.RIGHT, margin)
 
     def click_through(self):
         """Região de entrada vazia: o ponteiro atravessa o overlay."""
@@ -521,7 +539,7 @@ class _Overlay:
         self.GLib.idle_add(self.click_through)
 
 
-def run_overlay(path=None):
+def run_overlay(path=None, margin=MARGIN):
     try:
         Gtk, Gdk, GLib, GtkLayerShell, cairo = load_gtk()
     except OverlayError as exc:
@@ -542,7 +560,7 @@ def run_overlay(path=None):
         return 2
 
     try:
-        overlay = _Overlay(Gtk, Gdk, GLib, GtkLayerShell, cairo)
+        overlay = _Overlay(Gtk, Gdk, GLib, GtkLayerShell, cairo, margin=margin)
     except OverlayError as exc:
         control.close()
         try:
@@ -595,7 +613,7 @@ def main(argv=None):
     args = parse_args(argv)
     if args.action == "toggle":
         try:
-            toggle(preflight=load_gtk)
+            toggle(preflight=load_gtk, margin=args.margin)
         except OverlayError as exc:
             sys.stderr.write(f"erro: {exc}\n")
             return 2
@@ -607,7 +625,7 @@ def main(argv=None):
             sys.stderr.write(f"erro: {exc}\n")
             return 2
         return 0
-    return run_overlay()
+    return run_overlay(margin=args.margin)
 
 
 if __name__ == "__main__":
