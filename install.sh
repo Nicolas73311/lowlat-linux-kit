@@ -469,6 +469,11 @@ uninstall_kit() {
     # deixar a unit órfã apontando para arquivos que o uninstall remove.
     systemctl --user disable --now lowlat-session.service >/dev/null 2>&1 || true
     systemctl --user stop lowlat-audio-session.service lowlat-audio-routing.service >/dev/null 2>&1 || true
+    # Encerra o overlay antes de remover o launcher e o painel; sem isso o
+    # processo continuaria vivo segurando o socket até o logout.
+    if [ -x "$BIN/lowlat-chat-overlay" ]; then
+        "$BIN/lowlat-chat-overlay" --quit >/dev/null 2>&1 || true
+    fi
     rm -f "$BIN/lowlat-panel" "$BIN/lowlat-approve" "$BIN/lowlat-audio" "$BIN/lowlat-launch"
     rm -f "$BIN/lowlat-chat-overlay"
     rm -f "$DESKTOP/lowlat-panel.desktop"

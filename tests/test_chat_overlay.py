@@ -1,21 +1,39 @@
-"""Testes do overlay de chat: funções puras e controle por socket, sem GTK."""
+"""Testes do overlay: lógica pura e controle por socket, sem abrir janela/GTK real.
+
+O módulo importa apenas `host_channel` no topo; GTK, layer-shell e cairo são
+importados tarde, dentro das funções de UI. Os testes que importam módulos do
+painel podem carregar PyGObject, mas nunca abrem uma janela.
+"""
 import os
 import socket
+import stat
 import threading
 
 import pytest
 
+import chat_overlay
 from chat_overlay import (
+    OverlayError,
+    UnsafeSocket,
+    _create_control_socket,
+    _last_status_line,
+    _open_status,
+    _serve_control,
+    _wait_startup,
+    clip_line,
     format_messages,
     overlay_lines,
     parse_args,
     send_command,
     socket_path,
+    status_path,
+    stop_overlay,
     toggle,
 )
 
 TS = 1700000000
 SOCKET_BASENAME = "lowlat-chat-overlay.sock"
+STATUS_BASENAME = "lowlat-chat-overlay.log"
 
 
 def msg(seq, text="oi", **extra):
@@ -23,7 +41,12 @@ def msg(seq, text="oi", **extra):
 
 
 class FakeServer:
-    def __init__(self, path):
+    """Servidor de uma conexão para testar cliente/controle sem GTK."""
+
+    def __init__(self, path, ack=False, unlink=False):
+        self.path = path
+        self.ack = ack
+        self.unlink = unlink
         self.received = []
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.bind(path)
@@ -36,12 +59,29 @@ class FakeServer:
             conn, _ = self.sock.accept()
             with conn:
                 self.received.append(conn.recv(512))
+                if self.ack:
+                    conn.sendall(b"OK\n")
+            if self.unlink:
+                try:
+                    os.unlink(self.path)
+                except FileNotFoundError:
+                    pass
         finally:
             self.sock.close()
 
     def close(self):
         self.thread.join(2)
         self.sock.close()
+
+
+class DeadProc:
+    def poll(self):
+        return 1
+
+
+class AliveProc:
+    def poll(self):
+        return None
 
 
 def test_format_messages_keeps_only_the_last_lines():
@@ -79,6 +119,22 @@ def test_format_messages_flattens_newlines():
     assert "\n" not in line and "\r" not in line
 
 
+def test_clip_line_keeps_short_text_and_limits_long_text():
+    short = "[12:00] Host: oi"
+    assert clip_line(short) == short
+    long = "[12:00] Host: " + "x" * 200
+    clipped = clip_line(long)
+    assert len(clipped) == chat_overlay.MAX_LINE_CHARS
+    assert clipped.endswith("…")
+    assert "\n" not in clipped
+
+
+def test_format_messages_limits_each_visual_line():
+    long = format_messages([msg(1, "x" * 300)])[0]
+    assert len(long) <= chat_overlay.MAX_LINE_CHARS
+    assert long.endswith("…")
+
+
 def test_overlay_lines_accepts_state_or_messages():
     messages = [msg(1, "um"), msg(2, "dois")]
     assert overlay_lines({"messages": messages}) == format_messages(messages)
@@ -91,12 +147,18 @@ def test_socket_path_uses_xdg_runtime_dir():
     assert socket_path({"XDG_RUNTIME_DIR": "/run/user/1000"}) == os.path.join(
         "/run/user/1000", SOCKET_BASENAME
     )
+    assert status_path({"XDG_RUNTIME_DIR": "/run/user/1000"}) == os.path.join(
+        "/run/user/1000", STATUS_BASENAME
+    )
 
 
 def test_socket_path_falls_back_to_tmp_without_xdg():
     expected = f"/tmp/lowlat-chat-overlay-{os.getuid()}.sock"
+    expected_status = f"/tmp/lowlat-chat-overlay-{os.getuid()}.log"
     assert socket_path({}) == expected
     assert socket_path({"XDG_RUNTIME_DIR": ""}) == expected
+    assert status_path({}) == expected_status
+    assert status_path({"XDG_RUNTIME_DIR": ""}) == expected_status
 
 
 def test_parse_args_actions():
@@ -124,9 +186,135 @@ def test_send_command_without_server_is_false(tmp_path):
     assert send_command(str(tmp_path / "missing.sock"), "quit") is False
 
 
-def test_toggle_stops_running_instance(tmp_path):
+def test_send_command_rejects_socket_owned_by_other_uid(tmp_path, monkeypatch):
     path = str(tmp_path / "control.sock")
     server = FakeServer(path)
+    real_uid = os.getuid()
+    try:
+        monkeypatch.setattr(chat_overlay.os, "getuid", lambda: real_uid + 1)
+        assert send_command(path, "quit") is False
+    finally:
+        monkeypatch.setattr(chat_overlay.os, "getuid", lambda: real_uid)
+        server.close()
+    assert server.received == []
+
+
+def test_create_control_socket_is_private_and_listening(tmp_path):
+    path = str(tmp_path / "control.sock")
+    sock = _create_control_socket(path)
+    try:
+        st = os.lstat(path)
+        assert stat.S_ISSOCK(st.st_mode)
+        assert stat.S_IMODE(st.st_mode) == 0o600
+    finally:
+        sock.close()
+        os.unlink(path)
+
+
+def test_create_control_socket_replaces_stale_socket(tmp_path):
+    path = str(tmp_path / "control.sock")
+    stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    stale.bind(path)
+    stale.close()
+    old_inode = os.lstat(path).st_ino
+    sock = _create_control_socket(path)
+    try:
+        assert os.lstat(path).st_ino != old_inode
+    finally:
+        sock.close()
+        os.unlink(path)
+
+
+def test_create_control_socket_refuses_regular_file(tmp_path):
+    path = tmp_path / "control.sock"
+    path.write_text("não é socket")
+    with pytest.raises(UnsafeSocket):
+        _create_control_socket(str(path))
+    assert path.exists()
+
+
+def test_create_control_socket_refuses_symlink(tmp_path):
+    path = tmp_path / "control.sock"
+    os.symlink(str(tmp_path / "missing"), path)
+    with pytest.raises(UnsafeSocket):
+        _create_control_socket(str(path))
+    assert os.path.islink(path)
+
+
+def test_serve_control_acks_quit_and_calls_shutdown(tmp_path):
+    path = str(tmp_path / "control.sock")
+    control = _create_control_socket(path)
+    calls = []
+    thread = threading.Thread(
+        target=_serve_control, args=(control, lambda: calls.append(True)), daemon=True
+    )
+    thread.start()
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(1.0)
+            client.connect(path)
+            client.sendall(b"quit\n")
+            assert client.recv(16) == b"OK\n"
+    finally:
+        thread.join(2)
+        control.close()
+        os.unlink(path)
+    assert calls == [True]
+
+
+def test_serve_control_rejects_foreign_uid(tmp_path, monkeypatch):
+    path = str(tmp_path / "control.sock")
+    control = _create_control_socket(path)
+    calls = []
+    monkeypatch.setattr(chat_overlay, "_peer_uid", lambda _sock: os.getuid() + 1)
+    thread = threading.Thread(
+        target=_serve_control, args=(control, lambda: calls.append(True)), daemon=True
+    )
+    thread.start()
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(1.0)
+            client.connect(path)
+            client.sendall(b"quit\n")
+            try:
+                data = client.recv(16)
+            except ConnectionResetError:
+                data = b""
+            assert data == b""
+    finally:
+        control.close()
+        thread.join(2)
+        os.unlink(path)
+    assert calls == []
+
+
+def test_stop_overlay_waits_for_ack_and_socket_removal(tmp_path):
+    path = str(tmp_path / "control.sock")
+    server = FakeServer(path, ack=True, unlink=True)
+    try:
+        assert stop_overlay(path, ack_timeout=1.0, settle_timeout=1.0) is True
+    finally:
+        server.close()
+
+
+def test_stop_overlay_errors_when_socket_survives(tmp_path):
+    path = str(tmp_path / "control.sock")
+    server = FakeServer(path, ack=True, unlink=False)
+    try:
+        with pytest.raises(OverlayError, match="socket de controle"):
+            stop_overlay(path, ack_timeout=1.0, settle_timeout=0.05, poll=0.01)
+    finally:
+        server.close()
+        os.unlink(path)
+
+
+def test_stop_overlay_without_server_is_false(tmp_path):
+    assert stop_overlay(str(tmp_path / "missing.sock")) is False
+
+
+def test_toggle_stops_running_instance(tmp_path):
+    path = str(tmp_path / "control.sock")
+    server = FakeServer(path, ack=True, unlink=True)
     spawned = []
     try:
         action = toggle(path, spawn=lambda: spawned.append(True))
@@ -135,6 +323,23 @@ def test_toggle_stops_running_instance(tmp_path):
     assert action == "stopped"
     assert spawned == []
     assert server.received == [b"quit\n"]
+
+
+def test_toggle_does_not_start_when_quit_not_confirmed(tmp_path):
+    path = str(tmp_path / "control.sock")
+    server = FakeServer(path, ack=True, unlink=False)
+    spawned = []
+    try:
+        with pytest.raises(OverlayError):
+            toggle(
+                path,
+                spawn=lambda: spawned.append(True),
+                stop=lambda p: stop_overlay(p, settle_timeout=0.05, poll=0.01),
+            )
+    finally:
+        server.close()
+        os.unlink(path)
+    assert spawned == []
 
 
 def test_toggle_starts_when_nothing_is_running(tmp_path):
@@ -152,3 +357,51 @@ def test_toggle_runs_preflight_before_spawn(tmp_path):
         preflight=lambda: calls.append("preflight"),
     )
     assert calls == ["preflight", "spawn"]
+
+
+def test_open_status_truncates_and_forces_0600(tmp_path):
+    path = str(tmp_path / "status.log")
+    fd = _open_status(path)
+    os.write(fd, b"erro antigo\n")
+    os.close(fd)
+    fd = _open_status(path)
+    try:
+        st = os.fstat(fd)
+        assert stat.S_ISREG(st.st_mode)
+        assert stat.S_IMODE(st.st_mode) == 0o600
+        assert st.st_size == 0
+    finally:
+        os.close(fd)
+
+
+def test_open_status_refuses_symlink(tmp_path):
+    target = tmp_path / "target"
+    target.write_text("x")
+    path = tmp_path / "status.log"
+    os.symlink(str(target), path)
+    with pytest.raises(OverlayError):
+        _open_status(str(path))
+
+
+def test_last_status_line_reads_last_nonempty_line(tmp_path):
+    path = tmp_path / "status.log"
+    path.write_text("primeira\n\nerro final\n")
+    assert _last_status_line(str(path)) == "erro final"
+    assert _last_status_line(str(tmp_path / "missing.log")) == ""
+
+
+def test_wait_startup_reports_child_error(tmp_path):
+    status = tmp_path / "status.log"
+    status.write_text("erro: layer-shell ausente\n")
+    with pytest.raises(OverlayError, match="layer-shell ausente"):
+        _wait_startup(DeadProc(), str(status), str(tmp_path / "missing.sock"),
+                      timeout=0.05)
+
+
+def test_wait_startup_accepts_live_socket(tmp_path):
+    path = str(tmp_path / "control.sock")
+    server = FakeServer(path)
+    try:
+        _wait_startup(AliveProc(), str(tmp_path / "status.log"), path, timeout=1.0)
+    finally:
+        server.close()

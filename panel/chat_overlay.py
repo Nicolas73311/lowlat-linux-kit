@@ -13,18 +13,26 @@ instância existente ou inicia uma destacada; `--quit` apenas encerra.
 import argparse
 import os
 import socket
+import stat
+import struct
 import subprocess
 import sys
 import threading
+import time
 
 from host_channel import Channel
 
 SOCKET_NAME = "lowlat-chat-overlay.sock"
+STATUS_NAME = "lowlat-chat-overlay.log"
 NAMESPACE = "lowlat-chat-overlay"
 MAX_LINES = 8
+MAX_LINE_CHARS = 56
 MAX_CHARS = 64
 WIDTH = 460
 MARGIN = 32
+QUIT_ACK_TIMEOUT = 1.0
+QUIT_SETTLE_TIMEOUT = 1.2
+STARTUP_TIMEOUT = 1.5
 
 
 class OverlayError(RuntimeError):
@@ -35,13 +43,54 @@ class AlreadyRunning(OverlayError):
     """Já existe uma instância atendendo no socket de controle."""
 
 
+class UnsafeSocket(OverlayError):
+    """O caminho existe, mas não é um socket do próprio usuário."""
+
+
+def _runtime_dir(environ=None):
+    environ = os.environ if environ is None else environ
+    return environ.get("XDG_RUNTIME_DIR") if environ else None
+
+
 def socket_path(environ=None):
     """Socket de controle no runtime do usuário; `/tmp` só sem XDG."""
-    environ = os.environ if environ is None else environ
-    runtime = environ.get("XDG_RUNTIME_DIR") if environ else None
+    runtime = _runtime_dir(environ)
     if runtime:
         return os.path.join(runtime, SOCKET_NAME)
     return f"/tmp/lowlat-chat-overlay-{os.getuid()}.sock"
+
+
+def status_path(environ=None):
+    """Arquivo de status do filho destacado; mesmo diretório do socket."""
+    runtime = _runtime_dir(environ)
+    if runtime:
+        return os.path.join(runtime, STATUS_NAME)
+    return f"/tmp/lowlat-chat-overlay-{os.getuid()}.log"
+
+
+def _socket_node(path):
+    """Valida o nó do socket sem seguir symlink; None se não existe."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISSOCK(st.st_mode):
+        raise UnsafeSocket(
+            f"{path} existe e não é um socket do usuário; recusando"
+        )
+    if st.st_uid != os.getuid():
+        raise UnsafeSocket(
+            f"{path} pertence a outro usuário; recusando"
+        )
+    return st
+
+
+def _peer_uid(sock):
+    creds = sock.getsockopt(
+        socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")
+    )
+    _, uid, _ = struct.unpack("3i", creds)
+    return uid
 
 
 def parse_args(argv=None):
@@ -66,12 +115,20 @@ def _chat_line(message):
     return chat_line(message)
 
 
+def clip_line(line, limit=MAX_LINE_CHARS):
+    """Mantém a mensagem em ~uma linha visual; texto curto fica intacto."""
+    if not isinstance(line, str) or len(line) <= limit:
+        return line
+    return line[:limit - 1].rstrip() + "…"
+
+
 def format_messages(messages, limit=MAX_LINES):
     """Últimas `limit` mensagens como linhas `[HH:MM] Nome: texto`.
 
     Entradas que não são dict, sem texto ou com texto só de espaços são
     ignoradas. O daemon já achata quebras de linha; ainda assim o formatador
-    do painel garante que nenhuma mensagem invente uma linha nova.
+    do painel garante que nenhuma mensagem invente uma linha nova. Linhas
+    longas são cortadas para o overlay não cobrir a tela.
     """
     if not isinstance(messages, list) or not isinstance(limit, int) or limit <= 0:
         return []
@@ -84,7 +141,7 @@ def format_messages(messages, limit=MAX_LINES):
             continue
         line = _chat_line(message)
         if line:
-            lines.append(line)
+            lines.append(clip_line(line))
     return lines[-limit:]
 
 
@@ -100,40 +157,172 @@ def send_command(path, command, timeout=1.0):
     if not isinstance(command, str) or not command or "\n" in command:
         return False
     try:
+        if _socket_node(path) is None:
+            return False
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(timeout)
             sock.connect(path)
+            if _peer_uid(sock) != os.getuid():
+                return False
             sock.sendall(command.encode("utf-8") + b"\n")
         return True
-    except OSError:
+    except (OSError, UnsafeSocket):
         return False
 
 
-def spawn_show():
-    """Inicia uma instância `--show` fora do processo atual."""
-    subprocess.Popen(
-        [sys.executable, os.path.abspath(__file__), "--show"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=None,
-        start_new_session=True,
-        close_fds=True,
-    )
+def stop_overlay(path=None, ack_timeout=QUIT_ACK_TIMEOUT,
+                 settle_timeout=QUIT_SETTLE_TIMEOUT, poll=0.02):
+    """Pede `quit`, exige `OK` e espera o socket desaparecer.
+
+    Retorna True se havia um servidor e ele saiu; False se o caminho estava
+    livre ou era um socket stale. Levanta OverlayError se havia servidor mas
+    ele não confirmou ou não liberou o socket.
+    """
+    path = path or socket_path()
+    if _socket_node(path) is None:
+        return False
+    data = b""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(ack_timeout)
+            sock.connect(path)
+            if _peer_uid(sock) != os.getuid():
+                raise OverlayError(f"{path} pertence a outro usuário; recusando")
+            sock.sendall(b"quit\n")
+            while b"\n" not in data and len(data) < 64:
+                part = sock.recv(64 - len(data))
+                if not part:
+                    break
+                data += part
+    except ConnectionRefusedError:
+        return False
+    except socket.timeout as exc:
+        raise OverlayError("overlay não confirmou o quit") from exc
+    except OSError as exc:
+        raise OverlayError(f"falha ao falar com {path}: {exc}") from exc
+    if data.split(b"\n", 1)[0] != b"OK":
+        raise OverlayError("overlay não confirmou o quit")
+    deadline = time.monotonic() + settle_timeout
+    while time.monotonic() < deadline:
+        if not os.path.lexists(path):
+            return True
+        time.sleep(poll)
+    raise OverlayError("overlay não encerrou; socket de controle ainda existe")
 
 
-def toggle(path=None, spawn=None, preflight=None):
+def _open_status(path):
+    """Abre o status do filho em 0600, truncado e sem seguir symlink."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        st = None
+    if st is not None and (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()):
+        raise OverlayError(
+            f"{path} não é um arquivo de status do usuário; recusando"
+        )
+    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            raise OverlayError(
+                f"{path} não é um arquivo de status do usuário; recusando"
+            )
+        os.fchmod(fd, 0o600)
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+    except OSError:
+        os.close(fd)
+        raise
+    except OverlayError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _last_status_line(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            lines = [line.strip() for line in fh if line.strip()]
+    except OSError:
+        return ""
+    return lines[-1] if lines else ""
+
+
+def _wait_startup(proc, status, path, timeout=STARTUP_TIMEOUT):
+    """Confirma que o filho abriu o socket; em falha, mostra a última linha."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        code = proc.poll()
+        if code is not None:
+            message = _last_status_line(status)
+            raise OverlayError(
+                message or f"overlay terminou ao iniciar (código {code})"
+            )
+        if send_command(path, "ping"):
+            time.sleep(0.1)
+            code = proc.poll()
+            if code is not None:
+                message = _last_status_line(status)
+                raise OverlayError(
+                    message or f"overlay terminou ao iniciar (código {code})"
+                )
+            return
+        time.sleep(0.05)
+    try:
+        proc.terminate()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=1.0)
+    except (OSError, subprocess.TimeoutExpired):
+        proc.kill()
+    message = _last_status_line(status)
+    raise OverlayError(message or "overlay não abriu o socket de controle")
+
+
+def spawn_show(status=None):
+    """Inicia uma instância `--show` destacada; erros vão para o status."""
+    status = status or status_path()
+    try:
+        fd = _open_status(status)
+    except OSError as exc:
+        raise OverlayError(
+            f"não foi possível preparar o status {status}: {exc}"
+        ) from exc
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, os.path.abspath(__file__), "--show"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=fd,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except OSError as exc:
+        raise OverlayError(f"não foi possível iniciar o overlay: {exc}") from exc
+    finally:
+        os.close(fd)
+    return proc, status
+
+
+def toggle(path=None, spawn=None, preflight=None, stop=None):
     """Alterna o overlay; retorna 'stopped' ou 'started'."""
     path = path or socket_path()
-    if send_command(path, "quit"):
-        return "stopped"
+    if _socket_node(path) is not None:
+        if (stop or stop_overlay)(path):
+            return "stopped"
     if preflight is not None:
         preflight()
-    (spawn or spawn_show)()
+    result = (spawn or spawn_show)()
+    if spawn is None:
+        _wait_startup(result[0], result[1], path)
     return "started"
 
 
 def _create_control_socket(path):
-    if os.path.exists(path):
+    node = _socket_node(path)
+    if node is not None:
         if send_command(path, "ping"):
             raise AlreadyRunning("lowlat-chat-overlay já está em execução")
         try:
@@ -152,13 +341,18 @@ def _create_control_socket(path):
 
 
 def _serve_control(sock, on_quit):
-    """Lê comandos de uma linha em uma thread; `quit` encerra a janela."""
+    """Lê comandos de uma linha em uma thread; `quit` responde `OK` e encerra."""
     while True:
         try:
             conn, _ = sock.accept()
         except OSError:
             return
         with conn:
+            try:
+                if _peer_uid(conn) != os.getuid():
+                    continue
+            except OSError:
+                continue
             conn.settimeout(1.0)
             data = b""
             try:
@@ -171,10 +365,14 @@ def _serve_control(sock, on_quit):
                         break
             except OSError:
                 continue
-        command = data.split(b"\n", 1)[0].strip()
-        if command == b"quit":
-            on_quit()
-            return
+            command = data.split(b"\n", 1)[0].strip()
+            if command == b"quit":
+                try:
+                    conn.sendall(b"OK\n")
+                except OSError:
+                    pass
+                on_quit()
+                return
 
 
 def load_gtk():
@@ -253,8 +451,9 @@ class _Overlay:
         if visual is not None:
             self.window.set_visual(visual)
         self.window.set_size_request(WIDTH, -1)
-        self.window.connect("destroy", lambda _w: Gtk.main_quit())
+        self.window.connect("destroy", lambda _w: self.request_quit())
 
+        from gi.repository import Pango
         self.label = Gtk.Label()
         self.label.get_style_context().add_class("chat-overlay")
         self.label.set_use_markup(False)
@@ -262,7 +461,8 @@ class _Overlay:
         self.label.set_xalign(1.0)
         self.label.set_halign(Gtk.Align.END)
         self.label.set_justify(Gtk.Justification.RIGHT)
-        self.label.set_line_wrap(True)
+        self.label.set_line_wrap(False)
+        self.label.set_ellipsize(Pango.EllipsizeMode.END)
         self.label.set_max_width_chars(MAX_CHARS)
         self.label.set_text("")
         self.window.add(self.label)
@@ -291,6 +491,13 @@ class _Overlay:
         if gdk_window is None:
             return False
         gdk_window.input_shape_combine_region(self.cairo.Region(), 0, 0)
+        self.window.queue_draw()
+        return False
+
+    def request_quit(self):
+        """Encerra o loop só se ele estiver rodando; seguro em callbacks."""
+        if self.Gtk.main_level() > 0:
+            self.Gtk.main_quit()
         return False
 
     def update(self, online, state):
@@ -327,6 +534,9 @@ def run_overlay(path=None):
     except AlreadyRunning as exc:
         sys.stderr.write(f"{exc}\n")
         return 0
+    except OverlayError as exc:
+        sys.stderr.write(f"erro: {exc}\n")
+        return 2
     except OSError as exc:
         sys.stderr.write(f"erro: não foi possível abrir {path}: {exc}\n")
         return 2
@@ -343,7 +553,7 @@ def run_overlay(path=None):
         return 2
 
     def quit_from_control():
-        GLib.idle_add(Gtk.main_quit)
+        GLib.idle_add(overlay.request_quit)
 
     channel = Channel(
         lambda online, state: GLib.idle_add(overlay.update, online, state)
@@ -351,10 +561,6 @@ def run_overlay(path=None):
     threading.Thread(
         target=_serve_control, args=(control, quit_from_control), daemon=True
     ).start()
-
-    def quit_from_signal():
-        Gtk.main_quit()
-        return False
 
     import signal
     try:
@@ -366,9 +572,11 @@ def run_overlay(path=None):
     adder = getattr(GLibUnix, "signal_add", None) if GLibUnix else None
     for signum in (signal.SIGINT, signal.SIGTERM):
         if adder is not None:
-            adder(GLib.PRIORITY_DEFAULT, signum, quit_from_signal)
+            adder(GLib.PRIORITY_DEFAULT, signum, overlay.request_quit)
         else:
-            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signum, quit_from_signal)
+            GLib.unix_signal_add(
+                GLib.PRIORITY_DEFAULT, signum, overlay.request_quit
+            )
 
     try:
         overlay.show()
@@ -393,7 +601,11 @@ def main(argv=None):
             return 2
         return 0
     if args.action == "quit":
-        send_command(socket_path(), "quit")
+        try:
+            stop_overlay(socket_path())
+        except OverlayError as exc:
+            sys.stderr.write(f"erro: {exc}\n")
+            return 2
         return 0
     return run_overlay()
 

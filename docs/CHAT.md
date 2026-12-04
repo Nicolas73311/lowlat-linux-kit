@@ -84,10 +84,30 @@ lowlat-chat-overlay --quit     # encerra uma instância ativa
 
 O `--toggle` encerra o processo ao desligar (não deixa um tray oculto). O
 processo fala com o daemon como um tray e apenas lê `state.messages`; ele não
-envia mensagens. A instância é única: o controle usa
+envia mensagens. A janela mostra no máximo 8 mensagens e corta cada linha
+longa (~56 caracteres) para não cobrir a tela; textos curtos ficam intactos.
+
+A instância é única. O controle usa
 `$XDG_RUNTIME_DIR/lowlat-chat-overlay.sock` (modo `0600`) e um protocolo de uma
-linha. Se o `XDG_RUNTIME_DIR` não existir, o socket cai em
-`/tmp/lowlat-chat-overlay-<uid>.sock`.
+linha: `quit` responde `OK` e o cliente espera o socket desaparecer antes de
+considerar o overlay parado. Se o socket continuar existindo, o `--toggle`
+mostra um erro e **não** inicia uma segunda instância. Antes de conectar,
+remover ou reutilizar o nó, o caminho é verificado com `lstat`: precisa ser um
+socket e pertencer ao uid atual. Arquivo comum, symlink ou socket de outro
+usuário é recusado. O servidor também confere o `SO_PEERCRED` de cada cliente
+antes de aceitar um comando.
+
+Se o `XDG_RUNTIME_DIR` estiver ausente ou vazio, o socket cai em
+`/tmp/lowlat-chat-overlay-<uid>.sock`; o arquivo de status cai em
+`/tmp/lowlat-chat-overlay-<uid>.log`. Se `XDG_RUNTIME_DIR` estiver definido mas
+o diretório não existir, a abertura falha com erro claro (o overlay não cria
+diretórios).
+
+O `--toggle` inicia o filho destacado com o stderr em
+`$XDG_RUNTIME_DIR/lowlat-chat-overlay.log` (modo `0600`, truncado a cada
+início). Se o filho não conseguir abrir o socket, o pai mostra a última linha
+desse arquivo no stderr. O arquivo recebe apenas erros de inicialização, nunca
+mensagens do chat.
 
 Atalho sugerido no Niri, em `~/.config/niri/config/keybinds.kdl` (adicione você
 mesmo; o instalador não edita a sua configuração):
