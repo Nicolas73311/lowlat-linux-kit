@@ -13,6 +13,8 @@ PANEL_DIR="$HOME/.local/share/lowlat-panel"
 SRC="$DATA/src/lowlat-desktop"
 BIN="$HOME/.local/bin"
 CFG="$HOME/.config/lowlat"
+# theme.json segue a mesma regra de panel/theme.py: XDG_CONFIG_HOME > ~/.config.
+THEME_CFG="${XDG_CONFIG_HOME:-$HOME/.config}/lowlat"
 UNITS="$HOME/.config/systemd/user"
 DESKTOP="$HOME/.local/share/applications"
 
@@ -429,6 +431,22 @@ install_panel() {
     # primeiro para nunca deixar uma instalação de painel sem esse import.
     cp "$soda_module" "$PANEL_DIR/"
     cp "$KIT"/panel/*.py "$PANEL_DIR/"
+    # theme.py vai junto com panel/*.py. Cria o tema padrão só se o usuário
+    # ainda não tiver um: nunca sobrescreve preferências existentes.
+    mkdir -p "$THEME_CFG"
+    if [ ! -e "$THEME_CFG/theme.json" ]; then
+        if ! python3 - "$KIT/panel" "$THEME_CFG/theme.json" <<'PY'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import theme
+
+theme.save(theme.DEFAULT_THEME, sys.argv[2])
+PY
+        then
+            warn "não foi possível criar $THEME_CFG/theme.json; o painel usará os padrões."
+        fi
+    fi
     cat > "$BIN/lowlat-panel" <<EOF
 #!/bin/sh
 exec python3 "$PANEL_DIR/desktop_app.py" "\$@"
@@ -482,10 +500,12 @@ uninstall_kit() {
     rmdir "$UNITS/lowlat-tray.service.d" 2>/dev/null || true
     # PANEL_DIR inclui o soda_arcade_publish.py copiado ao lado do painel.
     rm -rf "$DATA/audio" "$PANEL_DIR" "$DATA/panel"
+    # theme.json é preferência do usuário (cores e imagem): NÃO é removido.
     rm -f "$CFG/audio.env"
     systemctl --user daemon-reload
     info "Fonte e binário do lowlat NÃO foram removidos. Use: pkexec sh $SRC/packaging/install.sh --uninstall"
     info "O arquivo /etc/lowlat/lowlatd.env foi preservado (tem o token de login)."
+    info "O tema $THEME_CFG/theme.json foi preservado (é preferência do usuário)."
 }
 
 if [ "$UNINSTALL" -eq 1 ]; then

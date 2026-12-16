@@ -24,9 +24,26 @@ from gi.repository import Gtk, GLib, Gio, Gdk
 
 from host_channel import Channel
 from soda_arcade_panel import SodaArcadeCard
+import theme
 
 DEVICES = (("gamepad", 0), ("keyboard", 1), ("mouse", 2))
 DEVICE_NAMES = {"gamepad": "Gamepad", "keyboard": "Teclado", "mouse": "Mouse"}
+THEME_LABELS = {
+    "background": "Fundo da janela",
+    "surface": "Cards",
+    "surface_alt": "Campos e chat",
+    "header": "Barra de título",
+    "border": "Bordas",
+    "text": "Texto",
+    "muted": "Texto secundário",
+    "primary": "Destaque",
+    "primary_text": "Texto do destaque",
+    "positive": "Positivo",
+    "negative": "Negativo",
+    "warning": "Atenção",
+    "overlay_text": "Overlay: texto",
+    "overlay_shadow": "Overlay: contorno",
+}
 BITRATES = (5, 10, 20, 50)
 CHAT_MAX_LINES = 200
 CHAT_ENTRY_LIMIT = 1000
@@ -76,6 +93,26 @@ textview.chat-view, textview.chat-view text { background: #17171d; color: #e6e6e
 switch { background: #26262f; }
 entry, spinbutton, combobox button { background: #17171d; border: 1px solid #34343f; border-radius: 8px; color: #ececf1; }
 """
+
+
+def format_elapsed(seconds):
+    """Tempo decorrido em texto curto: `há HH:MM:SS`.
+
+    A contagem é feita pelo painel: o daemon não publica o instante da
+    conexão, então reiniciar o painel ou perder a conexão com o host zera
+    o contador de cada convidado. Valores inválidos, `None`, `inf`/`nan`
+    ou negativos caem no fallback sem números.
+    """
+    try:
+        value = float(seconds)
+    except (TypeError, ValueError):
+        return "há --:--:--"
+    if not math.isfinite(value) or value < 0:
+        return "há --:--:--"
+    total = int(value)
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"há {hours:02d}:{minutes:02d}:{secs:02d}"
 
 
 def chat_stamp(ts):
@@ -256,6 +293,10 @@ class App(Gtk.Application):
         self.state = {}
         self.online = False
         self.rows = {}
+        # id do convidado -> time.monotonic() da primeira vez visto conectado.
+        # Vive só no painel: o daemon não manda timestamp de conexão.
+        self.connected_since = {}
+        self.guest_time_timer = None
         self.signature = None
         self.approval_seen = None
         self.link = ""
@@ -265,6 +306,8 @@ class App(Gtk.Application):
         self.chat_last_seq = None
         self.chat_supported = False
         self.chat_notice = None
+        # Preferências do usuário: mesmo arquivo lido pelo overlay.
+        self.theme = theme.load()
         self.connect("activate", self.activate_ui)
 
     # ---------- construcao ----------
@@ -287,6 +330,13 @@ class App(Gtk.Application):
         Gtk.StyleContext.add_provider_for_screen(
             self.window.get_screen(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
         )
+        # O tema do usuário entra por cima do CSS base (prioridade USER).
+        self.theme_provider = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_screen(
+            self.window.get_screen(),
+            self.theme_provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_USER,
+        )
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.window.add(outer)
@@ -301,6 +351,10 @@ class App(Gtk.Application):
         self.host_page()
         self.guests_page()
         self.settings_page()
+
+        # Um tick por segundo mantém os tempos de conexão legíveis.
+        if self.guest_time_timer is None:
+            self.guest_time_timer = GLib.timeout_add(1000, self.tick_guest_times)
 
         nav = Gtk.Box(spacing=0, margin_top=10, margin_bottom=12)
         nav.set_halign(Gtk.Align.CENTER)
@@ -319,6 +373,9 @@ class App(Gtk.Application):
         holder = Gtk.Box(margin_start=16, margin_end=16)
         holder.pack_start(self.toast, True, True, 0)
         outer.pack_end(holder, False, False, 0)
+
+        # Só agora o toast existe: apply_theme pode precisar avisar erro.
+        self.apply_theme()
 
         self.channel = Channel(lambda online, state: GLib.idle_add(self.render, online, state))
         if not self.background:
@@ -893,6 +950,8 @@ class App(Gtk.Application):
         )
         self.fill_startup()
 
+        self.theme_section(box)
+
     def switch_row(self, box, text):
         row = Gtk.Box(spacing=12)
         row.pack_start(Gtk.Label(label=text, xalign=0, wrap=True), True, True, 0)
@@ -901,6 +960,155 @@ class App(Gtk.Application):
         row.pack_end(switch, False, False, 0)
         box.pack_start(row, False, False, 0)
         return switch
+
+    # ---------- tema ----------
+    def theme_section(self, box):
+        self.section(box, "TEMA")
+        card = self.card(box)
+
+        grid = Gtk.Grid(column_spacing=16, row_spacing=8)
+        card.pack_start(grid, False, False, 0)
+        self.theme_buttons = {}
+        for row, key in enumerate(theme.COLOR_KEYS):
+            grid.attach(Gtk.Label(label=THEME_LABELS.get(key, key), xalign=0), 0, row, 1, 1)
+            button = Gtk.ColorButton()
+            button.set_use_alpha(False)
+            button.set_rgba(self.rgba_from_hex(self.theme.get(key, theme.DEFAULT_THEME[key])))
+            button.connect("color-set", self.theme_color_changed, key)
+            grid.attach(button, 1, row, 1, 1)
+            self.theme_buttons[key] = button
+
+        image_row = Gtk.Box(spacing=8)
+        image_row.pack_start(Gtk.Label(label="Imagem de fundo", xalign=0), False, False, 0)
+        self.theme_image = Gtk.FileChooserButton(
+            "Escolher imagem de fundo", Gtk.FileChooserAction.OPEN
+        )
+        image_filter = Gtk.FileFilter()
+        image_filter.set_name("Imagens")
+        image_filter.add_mime_type("image/*")
+        self.theme_image.add_filter(image_filter)
+        self.theme_image.set_hexpand(True)
+        self.theme_image.connect("file-set", self.theme_image_changed)
+        image_row.pack_start(self.theme_image, True, True, 0)
+        self.button(image_row, "Limpar", self.theme_clear_image)
+        card.pack_start(image_row, False, False, 0)
+
+        dim_row = Gtk.Box(spacing=12)
+        dim_row.pack_start(Gtk.Label(label="Escurecimento", xalign=0), False, False, 0)
+        self.theme_dim = Gtk.Scale.new_with_range(
+            Gtk.Orientation.HORIZONTAL, 0.0, 1.0, 0.05
+        )
+        self.theme_dim.set_hexpand(True)
+        self.theme_dim.set_value(float(self.theme.get("background_dim", 0.5)))
+        self.theme_dim.connect("value-changed", self.theme_dim_changed)
+        dim_row.pack_start(self.theme_dim, True, True, 0)
+        card.pack_start(dim_row, False, False, 0)
+
+        actions = Gtk.Box(spacing=8)
+        self.button(actions, "Restaurar padrão", self.theme_restore)
+        self.button(actions, "Salvar", self.theme_save, cls="primary")
+        card.pack_start(actions, False, False, 0)
+        self.label(card, f"Preferências em {theme.theme_path()}", "muted")
+        self.sync_theme_widgets()
+
+    def rgba_from_hex(self, value):
+        rgba = Gdk.RGBA()
+        text = value if isinstance(value, str) else ""
+        # Gdk.RGBA.parse do GTK3 não aceita #RRGGBBAA: separa o alfa.
+        if len(text) == 9 and text.startswith("#"):
+            if not rgba.parse(text[:7]):
+                rgba.parse("#000000")
+            try:
+                rgba.alpha = int(text[7:9], 16) / 255.0
+            except ValueError:
+                pass
+        elif not rgba.parse(text or "#000000"):
+            rgba.parse("#000000")
+        return rgba
+
+    def hex_from_rgba(self, rgba):
+        def part(value):
+            return max(0, min(255, int(round(value * 255))))
+
+        text = "#%02x%02x%02x" % (part(rgba.red), part(rgba.green), part(rgba.blue))
+        alpha = part(rgba.alpha)
+        return text if alpha == 255 else text + "%02x" % alpha
+
+    def effective_theme(self):
+        """Tema aplicado agora; imagem inexistente/ilegível cai para a cor."""
+        current = dict(self.theme)
+        if not theme.image_readable(current.get("background_image")):
+            current["background_image"] = ""
+        return current
+
+    def apply_theme(self):
+        provider = getattr(self, "theme_provider", None)
+        if provider is None:
+            return
+        try:
+            provider.load_from_data(
+                theme.panel_css(self.effective_theme()).encode("utf-8")
+            )
+        except (GLib.Error, ValueError) as error:
+            # Durante a montagem da janela o toast ainda pode não existir.
+            if hasattr(self, "message"):
+                self.tell(f"Tema não aplicado: {error}")
+            else:
+                sys.stderr.write(f"tema não aplicado: {error}\n")
+
+    def sync_theme_widgets(self):
+        if not hasattr(self, "theme_buttons"):
+            return
+        for key, button in self.theme_buttons.items():
+            button.set_rgba(
+                self.rgba_from_hex(self.theme.get(key, theme.DEFAULT_THEME[key]))
+            )
+        self.theme_dim.set_value(float(self.theme.get("background_dim", 0.5)))
+        if theme.image_readable(self.theme.get("background_image")):
+            self.theme_image.set_filename(
+                theme.image_path(self.theme.get("background_image"))
+            )
+        elif hasattr(self.theme_image, "unselect_all"):
+            self.theme_image.unselect_all()
+
+    def theme_color_changed(self, button, key):
+        self.theme[key] = self.hex_from_rgba(button.get_rgba())
+        self.apply_theme()
+
+    def theme_image_changed(self, chooser):
+        name = chooser.get_filename()
+        if not name:
+            return
+        if not theme.image_readable(name):
+            self.theme["background_image"] = ""
+            self.sync_theme_widgets()
+            self.tell("Imagem ilegível; mantendo o fundo por cor.")
+        else:
+            self.theme["background_image"] = name
+        self.apply_theme()
+
+    def theme_clear_image(self):
+        self.theme["background_image"] = ""
+        self.sync_theme_widgets()
+        self.apply_theme()
+
+    def theme_dim_changed(self, scale):
+        self.theme["background_dim"] = round(scale.get_value(), 3)
+        self.apply_theme()
+
+    def theme_restore(self):
+        self.theme = dict(theme.DEFAULT_THEME)
+        self.sync_theme_widgets()
+        self.apply_theme()
+        self.tell("Tema padrão restaurado; clique em Salvar para gravar.")
+
+    def theme_save(self):
+        try:
+            theme.save(self.theme)
+        except OSError as error:
+            self.tell(f"Falha ao salvar o tema: {error}")
+            return
+        self.tell("Tema salvo em " + theme.theme_path())
 
     def startup_args(self):
         """Flags reais do processo, sem root (cmdline é legível por qualquer uid)."""
@@ -1086,6 +1294,9 @@ class App(Gtk.Application):
         pill.get_style_context().add_class("pill")
         pill.get_style_context().add_class("pill-on" if guest.get("connected") else "pill-warn")
         head.pack_start(pill, False, False, 0)
+        time_label = Gtk.Label(label=self.guest_time_text(ident, guest.get("connected")), xalign=0)
+        time_label.get_style_context().add_class("muted")
+        head.pack_start(time_label, False, False, 0)
         card.pack_start(head, False, False, 0)
 
         self.section(card, "PERMISSÕES")
@@ -1122,7 +1333,28 @@ class App(Gtk.Application):
         card.pack_start(grid, False, False, 0)
 
         self.button(card, "Desconectar", lambda: self.request({"kick": ident}), cls="danger")
-        return {"metrics": metrics}
+        return {"metrics": metrics, "time": time_label}
+
+    def guest_time_text(self, ident, connected):
+        """Texto do tempo conectado; sem contagem enquanto não conecta."""
+        if not connected:
+            return "conectando…"
+        since = self.connected_since.get(ident)
+        return "" if since is None else format_elapsed(time.monotonic() - since)
+
+    def tick_guest_times(self):
+        """Atualiza os labels a cada segundo (o painel é dono da contagem)."""
+        now = time.monotonic()
+        for ident, row in self.rows.items():
+            label = row.get("time")
+            if label is None:
+                continue
+            since = self.connected_since.get(ident)
+            if since is None:
+                label.set_text("conectando…")
+            else:
+                label.set_text(format_elapsed(now - since))
+        return True
 
     def set_permission(self, guest, device):
         self.request({"permission": {"guest": guest, "device": device}})
@@ -1149,6 +1381,21 @@ class App(Gtk.Application):
         guests = state.get("guests", []) if online else []
         if not isinstance(guests, list):
             guests = []
+
+        # O id é único por conexão: guarda o instante em que cada convidado
+        # apareceu conectado e descarta os que sumiram (ou desconectaram).
+        # monotonic() ignora ajustes do relógio (NTP) na duração.
+        now = time.monotonic()
+        live = set()
+        for guest in guests:
+            ident = guest.get("id")
+            if ident is None or not guest.get("connected"):
+                continue
+            live.add(ident)
+            self.connected_since.setdefault(ident, now)
+        for ident in list(self.connected_since):
+            if ident not in live:
+                del self.connected_since[ident]
 
         self.status.set_text(
             "Host ativo" if online else "Host indisponível"

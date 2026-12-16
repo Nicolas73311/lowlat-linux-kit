@@ -1,7 +1,7 @@
 """Testes das funções puras do painel (sem display, sem daemon)."""
 import time
 
-from desktop_app import App, chat_fits, chat_line, chat_plan, chat_stamp
+from desktop_app import App, chat_fits, chat_line, chat_plan, chat_stamp, format_elapsed
 
 TS = 1700000000  # instante fixo; o formato é comparado com time.localtime
 
@@ -85,6 +85,23 @@ def test_chat_plan_append_only_new_messages():
     assert chat_plan([first, second, third], 1) == ("append", [second, third], 3)
     # Entradas inválidas são filtradas antes de calcular o que é novo.
     assert chat_plan([first, {"seq": "x"}, second], 1) == ("append", [second], 2)
+
+
+def test_format_elapsed_values():
+    assert format_elapsed(0) == "há 00:00:00"
+    assert format_elapsed(59) == "há 00:00:59"
+    assert format_elapsed(60) == "há 00:01:00"
+    assert format_elapsed(3599) == "há 00:59:59"
+    assert format_elapsed(3600) == "há 01:00:00"
+    # Horas passam de 24 sem virar dia: a contagem é contínua.
+    assert format_elapsed(86400) == "há 24:00:00"
+    assert format_elapsed(90061) == "há 25:01:01"
+
+
+def test_format_elapsed_invalid_falls_back():
+    for bad in (None, -1, -3600, -0.5, float("inf"), float("-inf"),
+                float("nan"), "agora", {}, []):
+        assert format_elapsed(bad) == "há --:--:--"
 
 
 def test_latency_values_formats_all_fields():
