@@ -93,10 +93,14 @@ def test_format_elapsed_values():
     assert format_elapsed(60) == "há 00:01:00"
     assert format_elapsed(3599) == "há 00:59:59"
     assert format_elapsed(3600) == "há 01:00:00"
+    # Horas passam de 24 sem virar dia: a contagem é contínua.
+    assert format_elapsed(86400) == "há 24:00:00"
+    assert format_elapsed(90061) == "há 25:01:01"
 
 
 def test_format_elapsed_invalid_falls_back():
-    for bad in (None, -1, -3600, "agora", {}, []):
+    for bad in (None, -1, -3600, -0.5, float("inf"), float("-inf"),
+                float("nan"), "agora", {}, []):
         assert format_elapsed(bad) == "há --:--:--"
 
 

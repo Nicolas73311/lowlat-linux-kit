@@ -82,15 +82,17 @@ def format_elapsed(seconds):
     """Tempo decorrido em texto curto: `há HH:MM:SS`.
 
     A contagem é feita pelo painel: o daemon não publica o instante da
-    conexão, então reiniciar o painel zera o contador de cada convidado.
-    Valores inválidos, `None` ou negativos caem no fallback sem números.
+    conexão, então reiniciar o painel ou perder a conexão com o host zera
+    o contador de cada convidado. Valores inválidos, `None`, `inf`/`nan`
+    ou negativos caem no fallback sem números.
     """
     try:
-        total = int(seconds)
-    except (TypeError, ValueError, OverflowError):
+        value = float(seconds)
+    except (TypeError, ValueError):
         return "há --:--:--"
-    if total < 0:
+    if not math.isfinite(value) or value < 0:
         return "há --:--:--"
+    total = int(value)
     hours, rest = divmod(total, 3600)
     minutes, secs = divmod(rest, 60)
     return f"há {hours:02d}:{minutes:02d}:{secs:02d}"
@@ -274,7 +276,7 @@ class App(Gtk.Application):
         self.state = {}
         self.online = False
         self.rows = {}
-        # id do convidado -> time.time() da primeira vez visto conectado.
+        # id do convidado -> time.monotonic() da primeira vez visto conectado.
         # Vive só no painel: o daemon não manda timestamp de conexão.
         self.connected_since = {}
         self.guest_time_timer = None
@@ -1158,11 +1160,11 @@ class App(Gtk.Application):
         if not connected:
             return "conectando…"
         since = self.connected_since.get(ident)
-        return "" if since is None else format_elapsed(time.time() - since)
+        return "" if since is None else format_elapsed(time.monotonic() - since)
 
     def tick_guest_times(self):
         """Atualiza os labels a cada segundo (o painel é dono da contagem)."""
-        now = time.time()
+        now = time.monotonic()
         for ident, row in self.rows.items():
             label = row.get("time")
             if label is None:
@@ -1202,7 +1204,8 @@ class App(Gtk.Application):
 
         # O id é único por conexão: guarda o instante em que cada convidado
         # apareceu conectado e descarta os que sumiram (ou desconectaram).
-        now = time.time()
+        # monotonic() ignora ajustes do relógio (NTP) na duração.
+        now = time.monotonic()
         live = set()
         for guest in guests:
             ident = guest.get("id")
