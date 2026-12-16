@@ -78,6 +78,24 @@ entry, spinbutton, combobox button { background: #17171d; border: 1px solid #343
 """
 
 
+def format_elapsed(seconds):
+    """Tempo decorrido em texto curto: `há HH:MM:SS`.
+
+    A contagem é feita pelo painel: o daemon não publica o instante da
+    conexão, então reiniciar o painel zera o contador de cada convidado.
+    Valores inválidos, `None` ou negativos caem no fallback sem números.
+    """
+    try:
+        total = int(seconds)
+    except (TypeError, ValueError, OverflowError):
+        return "há --:--:--"
+    if total < 0:
+        return "há --:--:--"
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"há {hours:02d}:{minutes:02d}:{secs:02d}"
+
+
 def chat_stamp(ts):
     """Hora local da mensagem; texto de horário nunca vira markup."""
     try:
@@ -256,6 +274,10 @@ class App(Gtk.Application):
         self.state = {}
         self.online = False
         self.rows = {}
+        # id do convidado -> time.time() da primeira vez visto conectado.
+        # Vive só no painel: o daemon não manda timestamp de conexão.
+        self.connected_since = {}
+        self.guest_time_timer = None
         self.signature = None
         self.approval_seen = None
         self.link = ""
@@ -301,6 +323,10 @@ class App(Gtk.Application):
         self.host_page()
         self.guests_page()
         self.settings_page()
+
+        # Um tick por segundo mantém os tempos de conexão legíveis.
+        if self.guest_time_timer is None:
+            self.guest_time_timer = GLib.timeout_add(1000, self.tick_guest_times)
 
         nav = Gtk.Box(spacing=0, margin_top=10, margin_bottom=12)
         nav.set_halign(Gtk.Align.CENTER)
@@ -1086,6 +1112,9 @@ class App(Gtk.Application):
         pill.get_style_context().add_class("pill")
         pill.get_style_context().add_class("pill-on" if guest.get("connected") else "pill-warn")
         head.pack_start(pill, False, False, 0)
+        time_label = Gtk.Label(label=self.guest_time_text(ident, guest.get("connected")), xalign=0)
+        time_label.get_style_context().add_class("muted")
+        head.pack_start(time_label, False, False, 0)
         card.pack_start(head, False, False, 0)
 
         self.section(card, "PERMISSÕES")
@@ -1122,7 +1151,28 @@ class App(Gtk.Application):
         card.pack_start(grid, False, False, 0)
 
         self.button(card, "Desconectar", lambda: self.request({"kick": ident}), cls="danger")
-        return {"metrics": metrics}
+        return {"metrics": metrics, "time": time_label}
+
+    def guest_time_text(self, ident, connected):
+        """Texto do tempo conectado; sem contagem enquanto não conecta."""
+        if not connected:
+            return "conectando…"
+        since = self.connected_since.get(ident)
+        return "" if since is None else format_elapsed(time.time() - since)
+
+    def tick_guest_times(self):
+        """Atualiza os labels a cada segundo (o painel é dono da contagem)."""
+        now = time.time()
+        for ident, row in self.rows.items():
+            label = row.get("time")
+            if label is None:
+                continue
+            since = self.connected_since.get(ident)
+            if since is None:
+                label.set_text("conectando…")
+            else:
+                label.set_text(format_elapsed(now - since))
+        return True
 
     def set_permission(self, guest, device):
         self.request({"permission": {"guest": guest, "device": device}})
@@ -1149,6 +1199,20 @@ class App(Gtk.Application):
         guests = state.get("guests", []) if online else []
         if not isinstance(guests, list):
             guests = []
+
+        # O id é único por conexão: guarda o instante em que cada convidado
+        # apareceu conectado e descarta os que sumiram (ou desconectaram).
+        now = time.time()
+        live = set()
+        for guest in guests:
+            ident = guest.get("id")
+            if ident is None or not guest.get("connected"):
+                continue
+            live.add(ident)
+            self.connected_since.setdefault(ident, now)
+        for ident in list(self.connected_since):
+            if ident not in live:
+                del self.connected_since[ident]
 
         self.status.set_text(
             "Host ativo" if online else "Host indisponível"
