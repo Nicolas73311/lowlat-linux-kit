@@ -21,6 +21,7 @@ import threading
 import time
 
 from host_channel import Channel
+import theme
 
 SOCKET_NAME = "lowlat-chat-overlay.sock"
 STATUS_NAME = "lowlat-chat-overlay.log"
@@ -521,6 +522,9 @@ class _Overlay:
         Gtk.StyleContext.add_provider_for_screen(
             screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
         )
+        # Mesmo theme.json do painel, por cima do CSS base transparente.
+        self.theme = theme.load()
+        self.apply_theme(screen)
 
         GtkLayerShell.init_for_window(self.window)
         GtkLayerShell.set_namespace(self.window, NAMESPACE)
@@ -542,6 +546,26 @@ class _Overlay:
         gdk_window.input_shape_combine_region(self.cairo.Region(), 0, 0)
         self.window.queue_draw()
         return False
+
+    def apply_theme(self, screen):
+        """Aplica cores/imagem do theme.json por cima do CSS base.
+
+        Sem imagem o overlay continua transparente: o override só mexe no
+        texto. Imagem inexistente/ilegível cai para o fundo transparente.
+        """
+        current = dict(self.theme)
+        image = theme.image_path(current.get("background_image"))
+        if image and not (os.path.isfile(image) and os.access(image, os.R_OK)):
+            current["background_image"] = ""
+        provider = self.Gtk.CssProvider()
+        try:
+            provider.load_from_data(theme.overlay_css(current).encode("utf-8"))
+        except self.GLib.Error:
+            # Um tema inválido nunca pode derrubar o overlay.
+            return
+        self.Gtk.StyleContext.add_provider_for_screen(
+            screen, provider, self.Gtk.STYLE_PROVIDER_PRIORITY_USER
+        )
 
     def request_quit(self):
         """Encerra o loop só se ele estiver rodando; seguro em callbacks."""
