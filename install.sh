@@ -70,7 +70,7 @@ os_hints() {
             ;;
         opensuse*|sles)
             echo "  openSUSE: sudo zypper install git cargo rust gcc pkgconf python3 \\
-                         python3-gobject gtk3 gtk-layer-shell pipewire pipewire-pulse \\
+                         python3-gobject gtk3 typelib-1_0-GtkLayerShell-0_1 pipewire pipewire-pulse \\
                          zenity polkit mesa-vulkan-drivers libva2"
             ;;
         fedora|nobara)
@@ -80,7 +80,7 @@ os_hints() {
             ;;
         *)
             echo "  Instale: git, Rust/cargo, compilador C, Python3, systemd, polkit, zenity"
-            echo "  e (modo completo) PyGObject/GTK3, PipeWire + pulse, pw-link."
+            echo "  e (modo completo) PyGObject/GTK3, gtk-layer-shell, PipeWire + pulse, pw-link."
             ;;
     esac
 }
@@ -184,6 +184,7 @@ packages_for_key() {
         layershell) case "$pm" in
                         pacman) printf 'gtk-layer-shell' ;;
                         apt) printf 'gir1.2-gtklayershell-0.1' ;;
+                        zypper) printf 'typelib-1_0-GtkLayerShell-0_1' ;;
                         *) printf 'gtk-layer-shell' ;;
                     esac ;;
     esac
