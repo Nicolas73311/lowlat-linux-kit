@@ -13,6 +13,8 @@ PANEL_DIR="$HOME/.local/share/lowlat-panel"
 SRC="$DATA/src/lowlat-desktop"
 BIN="$HOME/.local/bin"
 CFG="$HOME/.config/lowlat"
+# theme.json segue a mesma regra de panel/theme.py: XDG_CONFIG_HOME > ~/.config.
+THEME_CFG="${XDG_CONFIG_HOME:-$HOME/.config}/lowlat"
 UNITS="$HOME/.config/systemd/user"
 DESKTOP="$HOME/.local/share/applications"
 
@@ -431,9 +433,9 @@ install_panel() {
     cp "$KIT"/panel/*.py "$PANEL_DIR/"
     # theme.py vai junto com panel/*.py. Cria o tema padrão só se o usuário
     # ainda não tiver um: nunca sobrescreve preferências existentes.
-    mkdir -p "$CFG"
-    if [ ! -e "$CFG/theme.json" ]; then
-        if ! python3 - "$KIT/panel" "$CFG/theme.json" <<'PY'
+    mkdir -p "$THEME_CFG"
+    if [ ! -e "$THEME_CFG/theme.json" ]; then
+        if ! python3 - "$KIT/panel" "$THEME_CFG/theme.json" <<'PY'
 import sys
 
 sys.path.insert(0, sys.argv[1])
@@ -442,7 +444,7 @@ import theme
 theme.save(theme.DEFAULT_THEME, sys.argv[2])
 PY
         then
-            warn "não foi possível criar $CFG/theme.json; o painel usará os padrões."
+            warn "não foi possível criar $THEME_CFG/theme.json; o painel usará os padrões."
         fi
     fi
     cat > "$BIN/lowlat-panel" <<EOF
@@ -503,7 +505,7 @@ uninstall_kit() {
     systemctl --user daemon-reload
     info "Fonte e binário do lowlat NÃO foram removidos. Use: pkexec sh $SRC/packaging/install.sh --uninstall"
     info "O arquivo /etc/lowlat/lowlatd.env foi preservado (tem o token de login)."
-    info "O tema $CFG/theme.json foi preservado (é preferência do usuário)."
+    info "O tema $THEME_CFG/theme.json foi preservado (é preferência do usuário)."
 }
 
 if [ "$UNINSTALL" -eq 1 ]; then

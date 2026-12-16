@@ -51,14 +51,31 @@ COLOR_KEYS = tuple(
 def theme_path(environ=None):
     """Caminho do theme.json: XDG_CONFIG_HOME tem precedência sobre ~/.config."""
     environ = os.environ if environ is None else environ
-    config_home = environ.get("XDG_CONFIG_HOME") or os.path.join(
-        os.path.expanduser("~"), ".config"
-    )
+    home = environ.get("HOME") or os.path.expanduser("~")
+    config_home = environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
     return os.path.join(config_home, "lowlat", "theme.json")
 
 
 def _is_color(value):
     return isinstance(value, str) and bool(_HEX_RE.match(value))
+
+
+def _css_color(value):
+    """Cor validada como valor que o GTK 3 entende.
+
+    #RRGGBB passa igual; #RRGGBBAA vira rgba(r, g, b, a), pois o GTK 3
+    rejeita hex de 8 dígitos ("Junk at end of value for color"). Valor
+    inválido cai no fundo padrão em vez de gerar CSS quebrado.
+    """
+    if not _is_color(value):
+        value = DEFAULT_THEME["background"]
+    if len(value) == 9:
+        red = int(value[1:3], 16)
+        green = int(value[3:5], 16)
+        blue = int(value[5:7], 16)
+        alpha = int(value[7:9], 16) / 255
+        return f"rgba({red}, {green}, {blue}, {alpha:.3f})"
+    return value
 
 
 def _clamp_dim(value):
@@ -120,7 +137,10 @@ def save(theme, path=None):
     os.makedirs(directory, exist_ok=True)
     tmp = f"{path}.tmp.{os.getpid()}"
     try:
-        with open(tmp, "w", encoding="utf-8") as handle:
+        # O_EXCL + modo 600: o arquivo temporário nunca fica legível por
+        # outros usuários, nem na janela entre criar e renomear.
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(data, handle, indent=2, ensure_ascii=False)
             handle.write("\n")
             handle.flush()
@@ -141,6 +161,12 @@ def image_path(path):
     if not isinstance(path, str) or not path.strip():
         return ""
     return os.path.abspath(os.path.expanduser(path))
+
+
+def image_readable(path):
+    """True se a imagem existe e pode ser lida (mesma regra em painel/overlay)."""
+    resolved = image_path(path)
+    return bool(resolved) and os.path.isfile(resolved) and os.access(resolved, os.R_OK)
 
 
 def image_to_uri(path):
@@ -179,21 +205,22 @@ def panel_css(theme=None):
     com os defaults o visual é idêntico ao atual.
     """
     t = _normalize(theme or {})
+    c = {key: _css_color(t[key]) for key in COLOR_KEYS}
     rules = [
         "/* lowlat: override de tema (painel) */",
-        f"window {{ background-color: {t['background']}; color: {t['text']}; }}",
-        f"headerbar {{ background-color: {t['header']}; }}",
-        f".card {{ background-color: {t['surface']}; border-color: {t['border']}; }}",
-        f".metric {{ background-color: {t['surface_alt']}; }}",
-        f".chat-scroll {{ background-color: {t['surface_alt']}; border-color: {t['border']}; }}",
-        f"textview.chat-view, textview.chat-view text {{ background-color: {t['surface_alt']}; }}",
-        f"entry, spinbutton, combobox button {{ background-color: {t['surface_alt']}; }}",
-        f".muted {{ color: {t['muted']}; }}",
-        f"button.primary {{ background-color: {t['primary']}; border-color: {t['primary']}; color: {t['primary_text']}; }}",
-        f"button.toggle:checked {{ background-color: {t['primary']}; border-color: {t['primary']}; color: {t['primary_text']}; }}",
-        f".pill-on {{ color: {t['positive']}; }}",
-        f".pill-warn {{ color: {t['warning']}; }}",
-        f"button.danger {{ color: {t['negative']}; }}",
+        f"window {{ background-color: {c['background']}; color: {c['text']}; }}",
+        f"headerbar {{ background-color: {c['header']}; }}",
+        f".card {{ background-color: {c['surface']}; border-color: {c['border']}; }}",
+        f".metric {{ background-color: {c['surface_alt']}; }}",
+        f".chat-scroll {{ background-color: {c['surface_alt']}; border-color: {c['border']}; }}",
+        f"textview.chat-view, textview.chat-view text {{ background-color: {c['surface_alt']}; }}",
+        f"entry, spinbutton, combobox button {{ background-color: {c['surface_alt']}; }}",
+        f".muted {{ color: {c['muted']}; }}",
+        f"button.primary {{ background-color: {c['primary']}; border-color: {c['primary']}; color: {c['primary_text']}; }}",
+        f"button.toggle:checked {{ background-color: {c['primary']}; border-color: {c['primary']}; color: {c['primary_text']}; }}",
+        f".pill-on {{ color: {c['positive']}; }}",
+        f".pill-warn {{ color: {c['warning']}; }}",
+        f"button.danger {{ color: {c['negative']}; }}",
     ]
     image = _image_rule("window", t)
     if image:
@@ -209,11 +236,12 @@ def overlay_css(theme=None):
     escurecimento, mantendo o texto legível.
     """
     t = _normalize(theme or {})
-    shadow = t["overlay_shadow"]
+    c = {key: _css_color(t[key]) for key in COLOR_KEYS}
+    shadow = c["overlay_shadow"]
     rules = [
         "/* lowlat: override de tema (overlay) */",
         (
-            f"label.chat-overlay {{ color: {t['overlay_text']}; "
+            f"label.chat-overlay {{ color: {c['overlay_text']}; "
             f"text-shadow: 2px 0 0 {shadow}, -2px 0 0 {shadow}, "
             f"0 2px 0 {shadow}, 0 -2px 0 {shadow}, "
             f"1px 1px 0 {shadow}, -1px -1px 0 {shadow}, "

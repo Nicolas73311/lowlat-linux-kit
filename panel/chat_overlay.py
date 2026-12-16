@@ -554,14 +554,14 @@ class _Overlay:
         texto. Imagem inexistente/ilegível cai para o fundo transparente.
         """
         current = dict(self.theme)
-        image = theme.image_path(current.get("background_image"))
-        if image and not (os.path.isfile(image) and os.access(image, os.R_OK)):
+        if not theme.image_readable(current.get("background_image")):
             current["background_image"] = ""
         provider = self.Gtk.CssProvider()
         try:
             provider.load_from_data(theme.overlay_css(current).encode("utf-8"))
-        except self.GLib.Error:
-            # Um tema inválido nunca pode derrubar o overlay.
+        except self.GLib.Error as error:
+            # Um tema inválido nunca pode derrubar o overlay, mas fica no log.
+            sys.stderr.write(f"tema do overlay não aplicado: {error}\n")
             return
         self.Gtk.StyleContext.add_provider_for_screen(
             screen, provider, self.Gtk.STYLE_PROVIDER_PRIORITY_USER

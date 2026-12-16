@@ -2,6 +2,8 @@
 import json
 import urllib.parse
 
+import pytest
+
 import theme
 
 
@@ -87,6 +89,39 @@ def test_panel_css_background_image_and_dim():
     assert "rgba(0, 0, 0, 0.250)" in css
 
 
+def test_alpha_color_becomes_rgba_in_css():
+    custom = dict(theme.DEFAULT_THEME, background="#11223344")
+    panel = theme.panel_css(custom)
+    assert "rgba(17, 34, 51, 0.267)" in panel
+    assert "#11223344" not in panel
+    overlay = theme.overlay_css(dict(custom, overlay_text="#11223344"))
+    assert "rgba(17, 34, 51, 0.267)" in overlay
+    assert "#11223344" not in overlay
+    # Cores de 6 dígitos continuam saindo como hex.
+    assert "#141418" in theme.panel_css(theme.DEFAULT_THEME)
+
+
+def test_every_accepted_color_is_parseable_gtk_css():
+    """Toda cor aceita por _is_color gera CSS que o GTK 3 consegue ler."""
+    try:
+        import gi
+
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gtk
+    except (ImportError, ValueError):
+        pytest.skip("GTK/PyGObject indisponível")
+    provider = Gtk.CssProvider()
+    samples = [theme.DEFAULT_THEME[key] for key in theme.COLOR_KEYS]
+    samples += ["#00000000", "#11223344", "#ffffffff", "#AABBCCDD"]
+    for color in samples:
+        for css in (
+            theme.panel_css(dict(theme.DEFAULT_THEME, background=color, primary=color)),
+            theme.overlay_css(dict(theme.DEFAULT_THEME, overlay_text=color,
+                                  overlay_shadow=color)),
+        ):
+            provider.load_from_data(css.encode("utf-8"))
+
+
 def test_overlay_css_stays_transparent_without_image():
     css = theme.overlay_css(theme.DEFAULT_THEME)
     assert theme.DEFAULT_THEME["overlay_text"] in css
@@ -121,6 +156,25 @@ def test_theme_path_respects_xdg(monkeypatch):
     assert theme.theme_path() == "/home/fulano/.config/lowlat/theme.json"
 
 
+def test_theme_path_uses_home_from_environ():
+    # O fallback usa o HOME do dicionário recebido, não o do processo.
+    assert theme.theme_path({"HOME": "/home/fulano"}) == (
+        "/home/fulano/.config/lowlat/theme.json"
+    )
+    assert theme.theme_path({
+        "HOME": "/home/fulano", "XDG_CONFIG_HOME": "/tmp/xdg",
+    }) == "/tmp/xdg/lowlat/theme.json"
+
+
+def test_image_readable(tmp_path):
+    assert theme.image_readable("") is False
+    assert theme.image_readable(str(tmp_path / "nao-existe.png")) is False
+    image = tmp_path / "foto.png"
+    image.write_bytes(b"x")
+    assert theme.image_readable(str(image)) is True
+    assert theme.image_readable("~/nao-existe.png") is False
+
+
 def test_image_path_expands_home(monkeypatch):
     monkeypatch.setenv("HOME", "/home/fulano")
     assert theme.image_path("~/foto.png") == "/home/fulano/foto.png"
@@ -150,3 +204,23 @@ def test_save_replaces_existing_file(tmp_path):
     theme.save(dict(theme.DEFAULT_THEME, text="#111111"), path)
     theme.save(dict(theme.DEFAULT_THEME, text="#222222"), path)
     assert theme.load(path)["text"] == "#222222"
+
+
+def test_save_fails_when_parent_is_a_file(tmp_path):
+    parent = tmp_path / "nao-e-diretorio"
+    parent.write_text("x")
+    with pytest.raises(OSError):
+        theme.save(theme.DEFAULT_THEME, parent / "theme.json")
+    assert parent.read_text() == "x"
+
+
+def test_save_cleans_tmp_on_error(tmp_path, monkeypatch):
+    def boom(*_args, **_kwargs):
+        raise OSError("disco cheio")
+
+    monkeypatch.setattr(theme.os, "replace", boom)
+    path = tmp_path / "theme.json"
+    with pytest.raises(OSError):
+        theme.save(theme.DEFAULT_THEME, path)
+    assert not path.exists()
+    assert not list(tmp_path.glob("*.tmp*"))

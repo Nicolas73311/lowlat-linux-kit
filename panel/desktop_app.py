@@ -313,7 +313,6 @@ class App(Gtk.Application):
             self.theme_provider,
             Gtk.STYLE_PROVIDER_PRIORITY_USER,
         )
-        self.apply_theme()
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.window.add(outer)
@@ -346,6 +345,9 @@ class App(Gtk.Application):
         holder = Gtk.Box(margin_start=16, margin_end=16)
         holder.pack_start(self.toast, True, True, 0)
         outer.pack_end(holder, False, False, 0)
+
+        # Só agora o toast existe: apply_theme pode precisar avisar erro.
+        self.apply_theme()
 
         self.channel = Channel(lambda online, state: GLib.idle_add(self.render, online, state))
         if not self.background:
@@ -1007,8 +1009,7 @@ class App(Gtk.Application):
     def effective_theme(self):
         """Tema aplicado agora; imagem inexistente/ilegível cai para a cor."""
         current = dict(self.theme)
-        image = theme.image_path(current.get("background_image"))
-        if image and not (os.path.isfile(image) and os.access(image, os.R_OK)):
+        if not theme.image_readable(current.get("background_image")):
             current["background_image"] = ""
         return current
 
@@ -1021,7 +1022,11 @@ class App(Gtk.Application):
                 theme.panel_css(self.effective_theme()).encode("utf-8")
             )
         except (GLib.Error, ValueError) as error:
-            self.tell(f"Tema não aplicado: {error}")
+            # Durante a montagem da janela o toast ainda pode não existir.
+            if hasattr(self, "message"):
+                self.tell(f"Tema não aplicado: {error}")
+            else:
+                sys.stderr.write(f"tema não aplicado: {error}\n")
 
     def sync_theme_widgets(self):
         if not hasattr(self, "theme_buttons"):
@@ -1031,9 +1036,10 @@ class App(Gtk.Application):
                 self.rgba_from_hex(self.theme.get(key, theme.DEFAULT_THEME[key]))
             )
         self.theme_dim.set_value(float(self.theme.get("background_dim", 0.5)))
-        image = theme.image_path(self.theme.get("background_image"))
-        if image and os.path.isfile(image):
-            self.theme_image.set_filename(image)
+        if theme.image_readable(self.theme.get("background_image")):
+            self.theme_image.set_filename(
+                theme.image_path(self.theme.get("background_image"))
+            )
         elif hasattr(self.theme_image, "unselect_all"):
             self.theme_image.unselect_all()
 
@@ -1045,7 +1051,7 @@ class App(Gtk.Application):
         name = chooser.get_filename()
         if not name:
             return
-        if not os.path.isfile(name) or not os.access(name, os.R_OK):
+        if not theme.image_readable(name):
             self.theme["background_image"] = ""
             self.sync_theme_widgets()
             self.tell("Imagem ilegível; mantendo o fundo por cor.")
