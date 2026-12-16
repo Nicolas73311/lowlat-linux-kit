@@ -60,22 +60,22 @@ os_hints() {
     case "$id" in
         arch|cachyos|manjaro|endeavouros)
             echo "  Arch: sudo pacman -S git rust cargo gcc pkgconf python python-gobject gtk3 \\
-                         pipewire pipewire-pulse zenity polkit vulkan-icd-loader \\
+                         gtk-layer-shell pipewire pipewire-pulse zenity polkit vulkan-icd-loader \\
                          libva-mesa-driver libva-intel-driver"
             ;;
         debian|ubuntu|linuxmint|pop)
             echo "  Debian/Ubuntu: sudo apt install git cargo rustc build-essential pkg-config \\
-                         python3 python3-gi gir1.2-gtk-3.0 pipewire pipewire-pulse \\
-                         zenity polkit mesa-vulkan-drivers libva2"
+                         python3 python3-gi gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 \\
+                         pipewire pipewire-pulse zenity polkit mesa-vulkan-drivers libva2"
             ;;
         opensuse*|sles)
             echo "  openSUSE: sudo zypper install git cargo rust gcc pkgconf python3 \\
-                         python3-gobject gtk3 pipewire pipewire-pulse zenity polkit \\
-                         mesa-vulkan-drivers libva2"
+                         python3-gobject gtk3 gtk-layer-shell pipewire pipewire-pulse \\
+                         zenity polkit mesa-vulkan-drivers libva2"
             ;;
         fedora|nobara)
             echo "  Fedora: sudo dnf install git cargo rust gcc pkgconf python3 \\
-                         python3-gobject gtk3 pipewire pipewire-pulse-utils \\
+                         python3-gobject gtk3 gtk-layer-shell pipewire pipewire-pulse-utils \\
                          zenity polkit mesa-vulkan-drivers libva"
             ;;
         *)
@@ -107,6 +107,10 @@ check_deps() {
         if ! python3 -c "import gi; gi.require_version('Gtk','3.0'); from gi.repository import Gtk" >/dev/null 2>&1; then
             missing+=("python3-gi+Gtk3")
             missing_keys+=("gtk3")
+        fi
+        if ! python3 -c "import gi; gi.require_version('GtkLayerShell','0.1'); from gi.repository import GtkLayerShell" >/dev/null 2>&1; then
+            missing+=("gtk-layer-shell")
+            missing_keys+=("layershell")
         fi
     fi
 
@@ -177,6 +181,11 @@ packages_for_key() {
                   apt) printf 'python3-gi gir1.2-gtk-3.0' ;;
                   *) printf 'python3-gobject gtk3' ;;
               esac ;;
+        layershell) case "$pm" in
+                        pacman) printf 'gtk-layer-shell' ;;
+                        apt) printf 'gir1.2-gtklayershell-0.1' ;;
+                        *) printf 'gtk-layer-shell' ;;
+                    esac ;;
     esac
 }
 

@@ -98,9 +98,9 @@ individualmente.
 Comum: `git`, `cargo`, `rustc` ≥ 1.88, compilador C (`cc`/`gcc`), `python3`,
 `systemctl`, `pkexec`, `busctl`, `zenity`.
 
-Modo completo acrescenta `pactl` e PyGObject com GTK 3 (`python3-gi` +
-`gir1.2-gtk-3.0`); `pw-link` é opcional (com PulseAudio puro usa-se
-`module-loopback`).
+Modo completo acrescenta `pactl`, PyGObject com GTK 3 (`python3-gi` +
+`gir1.2-gtk-3.0`) e `gtk-layer-shell` (overlay em Wayland); `pw-link` é
+opcional (com PulseAudio puro usa-se `module-loopback`).
 
 O script implica falta de bibliotecas de runtime (`libvulkan.so.1`,
 `libva.so.2`) e a ausência de host de bandeja, mas não bloqueia por isso.
